@@ -15,11 +15,12 @@ workflow YAML and the app's files itself, so the compiled program has no reader 
 `export_graph_into_bundle`, and no longer takes `extension`, `prediction_config` nor `root`: write the new name, the old
 one is gone.
 
-What stays is the graph export of `konfai.export`: `export_prediction()` exports the model of a `Prediction.yml` with the
-window, overlap, placement and input groups the config states. The arguments that carried program steps go with the
-compiler: `preprocessing` and `fold_pre` of `export_layers`, `fold_post`, `write_manifest` and `model_filename` of
-`export_to_onnx`, and the functions `export_folds`, `export_case_statistic` and `floats_cast_to_integers`. A stage of
-your own that declared `alters_values` can drop it: only the compiler read it.
+What stays is the graph export of `konfai.export`: `export_prediction()` exports the model of a `Prediction.yml` on the
+window and the inputs the config states. The arguments that carried program steps go with the compiler: `preprocessing`
+and `fold_pre` of `export_layers`, `fold_post`, `write_manifest`, `model_filename`, `input_group`, `output_group`,
+`patch_overlap`, `patch_stride`, `placement`, `extend_slice` and `pad_value` of `export_to_onnx`, and the functions
+`export_folds`, `export_case_statistic` and `floats_cast_to_integers`. The manifest no longer repeats what the configs
+state. A stage of your own that declared `alters_values` can drop it: only the compiler read it.
 
 #### Studio: no Deploy pane
 

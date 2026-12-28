@@ -595,8 +595,6 @@ def test_package_from_session_runs_onnx_export_in_subprocess(tmp_path: Path, mon
         if refused:
             raise RuntimeError("the graph does not give what torch gives")
         read.update(json.loads((bundle / "Prediction.yml").read_text(encoding="utf-8")))
-        manifest = {"input": {"group": "MASK"}, "reads": [{"group": "CT"}]}
-        (bundle / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         return str(bundle / "model.onnx")
 
     # Patch by dotted path so it lands on the live konfai_mcp.runner module (some suites reload it),
@@ -616,11 +614,9 @@ def test_package_from_session_runs_onnx_export_in_subprocess(tmp_path: Path, mon
     assert sorted(kwargs["checkpoints"]) == ["fold_1.safetensors", "model.safetensors"]  # type: ignore[arg-type]
     assert sorted(result["checkpoints"]) == ["fold_1.safetensors", "model.safetensors"]
     assert result["onnx"] == str(Path(result["bundle_path"]) / "model.onnx")
-    # The export calls the sub-networks of the model on the session's cases, under the session's names; the bundle and
-    # its manifest then name the inputs as an app stages them.
+    # The export calls the sub-networks of the model on the session's cases, under the session's names; the bundle
+    # then names the inputs as an app stages them.
     assert read == {"Predictor": config} and kwargs["data"] == str(workspace)
-    manifest = json.loads((Path(result["bundle_path"]) / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest == {"input": {"group": "Volume_0"}, "reads": [{"group": "Volume_1"}]}
     bundled = (Path(result["bundle_path"]) / "Prediction.yml").read_text(encoding="utf-8")
     assert "./Dataset/:a:mha" in bundled and "./Data:" not in bundled
 

@@ -16,10 +16,10 @@
 
 """Export a frozen KonfAI ``Network`` to a self-contained ONNX graph + manifest.
 
-A trained model becomes ``model.onnx`` (graph + weights, single file) plus ``manifest.json``
-(patch geometry, input/output spec) for a Python-free runtime. The export uses the **dynamo**
-exporter, reaches the graph through ``named_forward`` and selects a named head, and inlines the
-external weight data so the ``.onnx`` is a single self-contained file.
+A trained model becomes ``model.onnx`` (graph + weights, single file) plus ``manifest.json``, what KonfAI Edge needs of the
+model that the app's configs do not say. The export uses the **dynamo** exporter, reaches the graph through
+``named_forward`` and selects a named head, and inlines the external weight data so the ``.onnx`` is a single
+self-contained file.
 """
 
 from __future__ import annotations
@@ -44,13 +44,13 @@ from contextlib import contextmanager, suppress
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
-from typing import TYPE_CHECKING, Any, NamedTuple, cast, get_args
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 import numpy as np
 import torch
 
 from konfai.utils.errors import ConfigError, KonfAIError, PredictorError
-from konfai.utils.utils import Placement, owned_destination
+from konfai.utils.utils import owned_destination
 
 #: ONNX Runtime 1.32 sends usage data to Microsoft unless this is set before its first import, which this module, torch's
 #: exporter or onnxscript makes. A value the user set stays.
@@ -1174,76 +1174,33 @@ def _output_names(name: str, count: int) -> list[str]:
 
 def model_manifest(
     model: str | None,
-    shapes: list[tuple[int, ...]],
-    groups: list[str],
+    shape: tuple[int, ...],
     output_channels: list[int],
     output_module: list[str],
     *,
     parameters: bool,
-    opset: int = 18,
-    input_name: str = "input",
-    output_name: str = "output",
-    output_group: str = "output",
-    patch_overlap: list[int] | None = None,
-    extend_slice: int = 0,
-    pad_value: float | str | None = None,
-    placement: Placement = "pad",
-    patch_stride: list[float] | None = None,
     extra_manifest: dict[str, Any] | None = None,
     dynamic: bool = False,
 ) -> dict[str, Any]:
     """The manifest of the graph file ``model`` (``None``: a forward of the app's extension, which the caller names),
-    which reads one input of ``shapes`` per group of ``groups`` and ends on the heads ``output_module``, each of its
-    ``output_channels`` (listed under ``outputs`` where there are several), and whose model holds ``parameters`` a
-    checkpoint sets; the other keys as :func:`export_to_onnx` takes them."""
-    input_shape = shapes[0]
-    spatial = list(input_shape[2:])
-    dim = len(spatial)
-    several = len(output_module) > 1
-    outputs = [
-        {"name": name, "group": output_group, "channels": count, "dtype": "f32"}
-        for name, count in zip(_output_names(output_name, len(output_module)), output_channels, strict=True)
+    whose first input is of ``shape`` and which ends on the heads ``output_module``, each of its ``output_channels``
+    (listed under ``outputs`` where there are several), and whose model holds ``parameters`` a checkpoint sets."""
+    heads = [
+        {"module": head, "channels": channels} for head, channels in zip(output_module, output_channels, strict=True)
     ]
-    manifest: dict[str, Any] = {
+    several = len(heads) > 1
+    return {
         "konfai_edge_manifest": MANIFEST_VERSION,
         **({} if model is None else {"model": model}),
         "parameters": parameters,
-        "opset": opset,
         "output_module": output_module if several else output_module[0],
-        "input": {"name": input_name, "group": groups[0], "channels": input_shape[1], "dtype": "f32"},
-        "output": outputs[0],
-        "patch": {
-            # Zeros: one window per case, the whole of it.
-            "size": [0] * len(spatial) if dynamic else spatial,
-            "overlap": patch_overlap,
-            "dim": dim,
-            "extend_slice": extend_slice,
-            # What pads a patch past the volume (after it under placement pad, on both sides otherwise): 0 unless
-            # the config pins a value, "edge" for the volume's edge voxel, or "min" for the minimum of the window read.
-            "pad_value": pad_value if isinstance(pad_value, str) else float(pad_value or 0.0),
-            # Where the windows of an axis sit, konfai's Patch.placement: pad, end or spread
-            # (konfai.utils.utils.get_patch_slices_from_shape). Under end a Gaussian blend's weight is floored at
-            # its min_weight, 1e-3.
-            "placement": placement,
-        },
-        "geometry": {"mode": "preserve_from_input"},
+        "input": {"channels": shape[1]},
+        "output": {"channels": output_channels[0]},
+        **({"outputs": heads} if several else {}),
+        # Zeros: one window per case, the whole of it.
+        "patch": {"size": [0] * len(shape[2:]) if dynamic else list(shape[2:])},
+        **(extra_manifest or {}),
     }
-    if several:
-        manifest["outputs"] = [
-            {"name": output["name"], "module": head} | output
-            for output, head in zip(outputs, output_module, strict=True)
-        ]
-    if patch_stride is not None:
-        manifest["patch"]["stride"] = patch_stride
-    if len(shapes) > 1:
-        manifest["reads"] = [
-            {"group": group, "channels": shape[1]} for group, shape in zip(groups[1:], shapes[1:], strict=True)
-        ]
-    if extra_manifest:
-        manifest.update(extra_manifest)
-    if patch_overlap is None:
-        manifest.setdefault("blend", "Overwrite")
-    return manifest
 
 
 def export_to_onnx(
@@ -1255,13 +1212,6 @@ def export_to_onnx(
     opset: int = 18,
     input_name: str = "input",
     output_name: str = "output",
-    input_group: str | list[str] = "Volume_0",
-    output_group: str = "output",
-    patch_overlap: list[int] | None = None,
-    extend_slice: int = 0,
-    pad_value: float | str | None = None,
-    placement: Placement = "pad",
-    patch_stride: list[float] | None = None,
     extra_manifest: dict[str, Any] | None = None,
     dynamic: bool = False,
     padded: bool = True,
@@ -1281,21 +1231,10 @@ def export_to_onnx(
         order its graph takes them; the ONNX is exported at these exact shapes (no dynamic axes). When a
         ModelPatch of the graph cuts it into several patches, an export whose head would see only the last
         one is refused. Its values are not read: every check runs on smooth ones of its own.
-    input_group:
-        The group the first example holds, or one group per example. The manifest's ``input`` names the first;
-        each later one is a ``reads`` entry, in graph order, unless ``extra_manifest`` states its own ``reads``.
     output_module:
         Dotted names of the inference heads to export (see :func:`list_output_modules`). When omitted, :func:`select_inference_head` picks the terminal floating-point head. Several heads
         export as one graph that gives each from one forward, as outputs ``<output_name>_<i>``: each of the window's
         extent, and the manifest's ``outputs`` lists them (``output`` is the first).
-    patch_overlap:
-        Per-axis voxel overlap. None retains KonfAI's case-dependent fixed-patch
-        overlap and last-patch assignment. An explicit zero list means disjoint patches.
-    placement:
-        The ``Patch.placement`` the config states, written into the manifest's patch.
-    patch_stride:
-        Per-axis unrounded step between windows under placements ``end`` and ``spread``, which ``patch_overlap``
-        rounds; written into the manifest's patch when given.
     opset:
         ONNX opset, 18 or later (the dynamo exporter implements 18).
     dynamic:
@@ -1321,10 +1260,6 @@ def export_to_onnx(
     to ``manifest.json``), whose ``conditions`` say what the graph's sizes hang on: ``kept``, where the
     window it keeps holds, and ``needed``, what it takes for granted of the sizes left free.
     """
-    if placement not in get_args(Placement):
-        raise PredictorError(f"placement '{placement}' is none of {', '.join(get_args(Placement))}.")
-    if isinstance(pad_value, str) and pad_value not in ("edge", "min"):
-        raise PredictorError(f"pad_value '{pad_value}' is none of 'edge', 'min' or a number.")
     out_dir = Path(output_dir)
     onnx_path = out_dir / "model.onnx"
 
@@ -1332,11 +1267,6 @@ def export_to_onnx(
     given = example_input if isinstance(example_input, tuple) else (example_input,)
     # one window: a graph that fixes its batch takes a single one, and a free batch is traced on two copies
     examples = tuple(_smooth((1, *x.shape[1:]), x.dtype, at).to(x.device) for at, x in enumerate(given))
-    groups = [input_group] if isinstance(input_group, str) else list(input_group)
-    if len(groups) != len(examples):
-        raise PredictorError(
-            f"{len(examples)} example inputs, {len(groups)} input group(s): give one group per example."
-        )
     try:
         heads = output_module or [select_inference_head(model, *examples)]
         shapes = _head_shapes(model, examples, heads)
@@ -1413,23 +1343,12 @@ def export_to_onnx(
             _log.warning(f"KonfAI Edge will not fine-tune this model: its training graph does not export: {told}")
         finally:
             _routed(model)
-    written = _require("onnx").load(str(onnx_path), load_external_data=False)
     manifest = model_manifest(
         onnx_path.name,
-        [tuple(int(size) for size in example.shape) for example in examples],
-        groups,
+        tuple(int(size) for size in examples[0].shape),
         [int(shape[1]) for shape in shapes],
         heads,
         parameters=_holds_weights(model),
-        opset=next(held.version for held in written.opset_import if not held.domain),
-        input_name=input_name,
-        output_name=output_name,
-        output_group=output_group,
-        patch_overlap=patch_overlap,
-        extend_slice=extend_slice,
-        pad_value=pad_value,
-        placement=placement,
-        patch_stride=patch_stride,
         extra_manifest=(extra_manifest or {}) | states | {"conditions": {"kept": kept, "needed": needed}},
         dynamic=dynamic,
     )
@@ -1529,9 +1448,9 @@ def export_prediction(
     training_file: str | Path | None = None,
 ) -> tuple[Path, dict[str, Any]]:
     """The model ``prediction_file`` builds, holding ``checkpoint``'s weights (the ones it builds with for ``None``),
-    as ``model.onnx`` + ``manifest.json`` in ``output_dir`` (:func:`export_to_onnx`). The window, its overlap,
-    placement and padding come from ``Dataset.Patch``, the groups the graph reads from the input groups of
-    ``groups_src`` (one channel each past the first), the input channels from the model block, the heads the graph
+    as ``model.onnx`` + ``manifest.json`` in ``output_dir`` (:func:`export_to_onnx`). The window comes from
+    ``Dataset.Patch``, the inputs of the graph from the input groups of ``groups_src`` (one channel each past the first),
+    the input channels from the model block, the heads the graph
     ends on from ``outputs_dataset`` (the last floating-point output for none). ``patch_size``, ``in_channels`` and
     ``output_module`` override them. A 2.5-D patch (``[1, H, W]``) exports its 2-D slice, free under ``[1, 0, 0]``; a
     patch of zeros, the whole case. A model naming sub-networks (``Model.graphs``) exports each as a graph of its own
@@ -1544,13 +1463,11 @@ def export_prediction(
     for ``None``. Without a checkpoint, the graphs then hold the weights its TRAIN starts from, those of its
     ``pretrained_from`` or a draw, and the manifest says so (``initial``). The caller's file is never written."""
     from konfai.data.data_manager import DataPrediction
-    from konfai.data.patching.blend import blend_overlap
     from konfai.network.network import ModelLoader
     from konfai.network.network.model import graph_module
     from konfai.utils.config import _inline, _load_tree, apply_config
     from konfai.utils.runtime import safe_torch_load
     from konfai.utils.uri import is_uri
-    from konfai.utils.utils import resolve_overlap
 
     config_path = Path(prediction_file).resolve()
     if not config_path.is_file():
@@ -1562,15 +1479,12 @@ def export_prediction(
     if not model_section.get("classpath"):
         raise ConfigError(f"'{config_path}' names no {root}.Model.classpath.")
     dataset = section["Dataset"] = section.get("Dataset") or {}
-    given = _clean(dataset.get("Patch", {}))  # left out, it is KonfAI's own; None, the whole case
-    patch: dict[str, Any] = given if isinstance(given, dict) else {}
-    groups = [
-        group_src
-        for group_src, src in (dataset.get("groups_src") or {}).items()
+    inputs = sum(
+        isinstance(group, dict) and group.get("is_input", True)
+        for src in (dataset.get("groups_src") or {}).values()
         if isinstance(src, dict)
         for group in (src.get("groups_dest") or {}).values()
-        if isinstance(group, dict) and group.get("is_input", True)
-    ] or ["Volume_0"]
+    )
 
     window = _window(dataset)
     declared = window or []
@@ -1582,28 +1496,6 @@ def export_prediction(
             f"patch_size {asked} frees some axes and fixes others; the export fixes every axis, or frees them all.",
             "Set every axis of patch_size, or every axis to 0 (but an axis of 1, the slice a 2-D network reads).",
         )
-    raw_overlap = _clean(patch.get("overlap"))
-    if isinstance(raw_overlap, list) and len(raw_overlap) == len(declared) != len(size):
-        sides = asked if len(asked) == len(declared) else declared
-        raw_overlap = [value for value, side in zip(raw_overlap, sides, strict=True) if side > 1]
-    if isinstance(raw_overlap, bool) or (isinstance(raw_overlap, int) and raw_overlap < 0):
-        raw_overlap = None
-    placement = _clean(patch.get("placement")) or "pad"
-    raw_pad = _clean(patch.get("pad_value"))
-    pad_value: float | str = (
-        float(raw_pad)
-        if isinstance(raw_pad, (int, float)) and not isinstance(raw_pad, bool)
-        else "edge"
-        if raw_pad == "edge"
-        else "min"
-    )
-    extend = str(patch.get("extend_slice", 0))
-    overlap = [0] * len(size) if whole else None if raw_overlap is None else blend_overlap(raw_overlap, size)
-    stride = (
-        None
-        if whole or placement == "pad"
-        else resolve_overlap(raw_overlap, size, [side + 1 for side in size], step=True)
-    )
 
     with _config_environment(config_path, root):
         model = ModelLoader(model_section["classpath"]).get_model(train=False)
@@ -1626,22 +1518,14 @@ def export_prediction(
                     f"'{config_path}' has its model read each case whole, and the model states no dimension.",
                     "Pass patch_size.",
                 )
-            size, overlap = [0] * model.dim, [0] * model.dim
+            size = [0] * model.dim
         channels = in_channels or _in_channels(model_section) or getattr(model, "in_channels", None)
         if not channels:
             raise ConfigError("The config and the model state no input channel count.", "Pass in_channels.")
         # the whole case, padded to its network's multiples, two of them at least: a normalization takes no single pixel
         multiples = _multiples(model, len(size))
         traced = [max(2, math.ceil(64 / k)) * k for k in multiples] if whole else size
-        examples = tuple(torch.empty(1, count, *traced) for count in [channels] + [1] * (len(groups) - 1))
-        windows: dict[str, Any] = {
-            "patch_overlap": overlap,
-            "extend_slice": int(extend) if extend.lstrip("-").isdigit() else 0,
-            "pad_value": pad_value,
-            "placement": cast(Placement, placement),
-            "patch_stride": stride,
-            "dynamic": whole,
-        }
+        examples = tuple(torch.empty(1, count, *traced) for count in [channels] + [1] * (inputs - 1))
         padded = window is not None  # KonfAI pads a case where a Patch gives a size, of 0 or not
         graphs = list(_clean(model_section.get("graphs")) or [])
         # the model's section as it was bound: read from the private copy, its defaults written in
@@ -1661,13 +1545,12 @@ def export_prediction(
                     staging,
                     examples,
                     [output_module] if output_module else [_module_path(key) for key in heads],
-                    input_group=groups,
                     extra_manifest=classes | {"parameters": _holds_weights(model, checkpoint is not None)},
                     # a run of one window at a time needs no other batch (DataPrediction's 0: as many as fit)
                     batch=dataset.get("batch_size", 0) != 1,
                     padded=padded,
                     trained=None if training_file is None else _training_window(Path(training_file), len(size)),
-                    **windows,
+                    dynamic=whole,
                 )
                 told = {"free": manifest.pop("free")} if "free" in manifest else {}
             else:
@@ -1688,14 +1571,18 @@ def export_prediction(
                 files, unnamed, conditions = export_graphs(
                     model, {path: calls[path] for path in graphs}, staging, "model", cases, whole=whole
                 )
-                shapes = [tuple(example.shape) for example in examples]
                 channels_out = [int(calls[head][0]["answered"][0][1]) for head in heads]
                 held = _holds_weights(model, loaded)
                 manifest = model_manifest(
-                    None, shapes, groups, channels_out, heads, parameters=held, extra_manifest=classes, **windows
+                    None,
+                    tuple(examples[0].shape),
+                    channels_out,
+                    heads,
+                    parameters=held,
+                    extra_manifest=classes,
+                    dynamic=whole,
                 )
                 manifest["forward"] = {
-                    "class": model_section["classpath"],
                     "graphs": files,
                     "parameters": {path: _holds_weights(module, loaded) for path, module in alone.items()},
                     "conditions": conditions,
@@ -1731,7 +1618,7 @@ def _export_enters(section: dict[str, Any], manifest: dict[str, Any], out_dir: P
     """What KonfAI Edge enters a patch of a head as where the output's ``patch_combine`` is an app's own ``Fold`` that
     overrides :meth:`~konfai.data.patching.Fold.enter`: the graph ``model.<classpath>.enter.onnx`` in ``out_dir``, the
     ``:`` of the classpath written ``.`` as :func:`export_graphs` names a graph, traced on the head's channels with its
-    ``rank`` spatial axes free. Under ``patch_combine``, by classpath: the graph, the channels and the dtype ``enter``
+    ``rank`` spatial axes free. Under ``patch_combine``, by classpath: the graph, the dtype ``enter``
     returns, which KonfAI Edge casts the graph's float32 back to, and the class's ``per_model``."""
     from konfai.data.patching import Fold
     from konfai.utils.utils import get_module, module_attribute
@@ -1778,7 +1665,6 @@ def _export_enters(section: dict[str, Any], manifest: dict[str, Any], out_dir: P
             )
             entered[classpath] = {
                 "enter": name,
-                "channels": int(out.shape[0]),
                 "dtype": str(out.dtype).removeprefix("torch."),
                 "per_model": bool(cls.per_model),
                 "conditions": {"kept": [], "needed": needed},

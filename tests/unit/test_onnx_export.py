@@ -89,7 +89,7 @@ def test_catalog_model_exports_with_parity(yml, tmp_path):
     assert onnx_path.exists()
     manifest = json.loads((tmp_path / "manifest.json").read_text())
     assert manifest["output_module"] == head
-    assert manifest["patch"]["dim"] == int(params.get("dim", 2))
+    assert len(manifest["patch"]["size"]) == int(params.get("dim", 2))
 
     with torch.no_grad():
         reference = _NamedHead(model, [head])(example).numpy()
@@ -117,8 +117,6 @@ def test_explicit_head_overrides_auto_selection(tmp_path):
     export_to_onnx(model, tmp_path, example, [head], opset=18)
     manifest = json.loads((tmp_path / "manifest.json").read_text())
     assert manifest["output_module"] == head
-    assert manifest["patch"]["overlap"] is None
-    assert manifest["blend"] == "Overwrite"
 
 
 def test_the_exported_graph_names_no_path_of_the_machine_that_exported_it(tmp_path):
@@ -378,7 +376,7 @@ def test_a_layer_past_reflected_borders_keeps_its_field(tmp_path, dynamic):
 
 def test_a_graph_states_the_opset_of_an_operator_eighteen_lacks(tmp_path):
     # DeformConv came with opset 19: a graph of it stating 18 is loaded by no runtime.
-    pytest.importorskip("onnx")
+    onnx = pytest.importorskip("onnx")
     pytest.importorskip("onnxscript")
     ort = pytest.importorskip("onnxruntime")
     ops = pytest.importorskip("torchvision").ops
@@ -394,8 +392,8 @@ def test_a_graph_states_the_opset_of_an_operator_eighteen_lacks(tmp_path):
             yield "deformed", ops.deform_conv2d(x, self.shift(x), self.conv.weight, padding=1)
 
     model, x = Deformed().eval(), torch.rand(1, 1, 8, 8)
-    path, manifest = export_to_onnx(model, tmp_path, x, ["deformed"])
-    assert manifest["opset"] == 19
+    path, _ = export_to_onnx(model, tmp_path, x, ["deformed"])
+    assert [held.version for held in onnx.load(str(path)).opset_import if not held.domain] == [19]
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     (_, wanted), *_ = model.named_forward(x)
     np.testing.assert_allclose(session.run(None, {"input": x.numpy()})[0], wanted.detach(), atol=1e-5)
@@ -856,9 +854,7 @@ def test_an_output_of_the_second_input_s_extent_keeps_its_names(tmp_path, second
     from konfai.export import export_to_onnx
 
     given = torch.randn(1, 1, 12, 14), torch.randn(1, 1, *second)
-    path, _ = export_to_onnx(
-        _OnTheSecond().eval(), tmp_path, given, ["head"], dynamic=True, input_group=["Fixed", "Moving"]
-    )
+    path, _ = export_to_onnx(_OnTheSecond().eval(), tmp_path, given, ["head"], dynamic=True)
     graph = onnx.load(path).graph
     first, other, answer = (
         [d.dim_param for d in v.type.tensor_type.shape.dim[2:]] for v in (*graph.input, graph.output[0])
@@ -912,10 +908,7 @@ def test_several_heads_export_as_one_graph_that_gives_each(tmp_path):
 
     model, example = _TwoHeads().eval(), torch.randn(1, 1, 8, 8, 8)
     path, manifest = export_to_onnx(model, tmp_path / "two", example, ["a", "b"])
-    assert [(o["name"], o["module"], o["channels"]) for o in manifest["outputs"]] == [
-        ("output_0", "a", 2),
-        ("output_1", "b", 3),
-    ]
+    assert manifest["outputs"] == [{"module": "a", "channels": 2}, {"module": "b", "channels": 3}]
     assert manifest["output"]["channels"] == 2 and manifest["output_module"] == ["a", "b"]
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
     x = torch.randn(1, 1, 6, 10, 12)  # another window: each head as torch gives it
@@ -1018,9 +1011,7 @@ def test_a_whole_case_graph_of_several_inputs_names_the_multiples_of_each(tmp_pa
 
     def export(name, of, side):
         model, examples = Conditioned(of).eval(), (torch.randn(1, 1, 16, 16), torch.randn(1, 1, side, side))
-        path, manifest = export_to_onnx(
-            model, tmp_path / name, examples, ["head"], input_group=["A", "B"], dynamic=True
-        )
+        path, manifest = export_to_onnx(model, tmp_path / name, examples, ["head"], dynamic=True)
         names = [[dim.dim_param for dim in x.type.tensor_type.shape.dim[2:]] for x in onnx.load(path).graph.input]
         return model, path, manifest, names
 
@@ -1053,7 +1044,8 @@ def test_two_heads_of_one_tensor_are_two_outputs_the_manifest_names(tmp_path):
 
     path, manifest = export_to_onnx(Twice(), tmp_path, torch.zeros(1, 1, 8, 8), ["one", "two"])
     session = ort.InferenceSession(str(path), providers=["CPUExecutionProvider"])
-    assert [given.name for given in session.get_outputs()] == [head["name"] for head in manifest["outputs"]]
+    assert len({given.name for given in session.get_outputs()}) == 2
+    assert [head["module"] for head in manifest["outputs"]] == ["one", "two"]
     for got in session.run(None, {"input": np.ones((1, 1, 8, 8), np.float32)}):
         np.testing.assert_array_equal(got, np.full((1, 1, 8, 8), 2.0))
 
@@ -2043,7 +2035,7 @@ def test_a_branch_on_a_tie_is_refused_on_whichever_tied_axis_torch_takes_moved_a
 
     examples = (torch.randn(1, 1, 8, 8), torch.randn(1, 1, 8, 8))
     with pytest.raises(PredictorError, match="answers for the sizes where"):
-        export_to_onnx(Sliced().eval(), tmp_path, examples, ["head"], input_group=["A", "B"], dynamic=True)
+        export_to_onnx(Sliced().eval(), tmp_path, examples, ["head"], dynamic=True)
 
 
 def test_an_example_of_axes_of_one_voxel_is_no_other_shape_to_check_on(tmp_path):
@@ -2097,7 +2089,7 @@ def test_the_shapes_a_model_of_many_inputs_is_checked_on_grow_with_the_rank_alon
             yield "head", inputs[0] + sum(x.mean(dim=(1, 2, 3, 4), keepdim=True) for x in inputs[1:])
 
     examples = tuple(torch.randn(1, 1, 8, 8, 8) for _ in range(4))
-    export_to_onnx(Means().eval(), tmp_path, examples, ["head"], input_group=["A", "B", "C", "D"], dynamic=True)
+    export_to_onnx(Means().eval(), tmp_path, examples, ["head"], dynamic=True)
     assert max(seen) <= 2 * 4**3 * 8**3, max(seen)  # two windows in a batch
 
 
@@ -2144,7 +2136,7 @@ def test_a_model_reading_two_groups_at_sizes_it_ties_is_checked_at_sizes_that_ke
             yield "head", x + torch.nn.functional.interpolate(y, scale_factor=2)
 
     examples = (torch.randn(1, 1, 64, 64), torch.randn(1, 1, 32, 32))
-    export_to_onnx(Tied().eval(), tmp_path, examples, ["head"], input_group=["A", "B"], dynamic=True)
+    export_to_onnx(Tied().eval(), tmp_path, examples, ["head"], dynamic=True)
     [free] = held
     moved = free.values.keys() - free.batch
     assert {(free.values[size], free.unit[size]) for size in moved} == {(64, 2)} and not free.fixed
@@ -2200,42 +2192,6 @@ def test_torch_answers_a_graph_s_check_without_tf32():
     assert torch.backends.cudnn.allow_tf32  # torch's default
     assert _run(Told(), [torch.zeros(1)]) == [0]
     assert torch.backends.cudnn.allow_tf32
-
-
-def test_a_model_reading_two_groups_names_each_in_its_manifest_and_keeps_a_stated_blend(tmp_path):
-    pytest.importorskip("onnx")
-    pytest.importorskip("onnxscript")
-
-    from konfai.export import export_to_onnx
-
-    class Masked(torch.nn.Module):
-        def named_forward(self, x, mask):
-            yield "masked", torch.tanh(x) * mask
-
-    examples = (torch.randn(1, 2, 16, 16), torch.ones(1, 1, 16, 16))
-    _, manifest = export_to_onnx(
-        Masked(), tmp_path, examples, input_group=["CT", "MASK"], extra_manifest={"blend": "Gaussian"}
-    )
-
-    assert manifest["input"]["group"] == "CT" and manifest["input"]["channels"] == 2
-    assert manifest["reads"] == [{"group": "MASK", "channels": 1}]
-    assert manifest["blend"] == "Gaussian"
-    # An input no group binds is refused before anything is written.
-    from konfai.utils.errors import PredictorError
-
-    with pytest.raises(PredictorError, match="example inputs"):
-        export_to_onnx(Masked(), tmp_path / "refused", examples, input_group=["CT"])
-    assert not (tmp_path / "refused").exists()
-
-
-@pytest.mark.parametrize("stated", [{"pad_value": "unknown"}, {"placement": "centre"}])
-def test_export_refuses_a_pad_or_a_placement_the_manifest_schema_rejects(tmp_path, stated):
-    from konfai.export import export_to_onnx
-    from konfai.utils.errors import PredictorError
-
-    with pytest.raises(PredictorError, match=r"unknown|centre"):
-        export_to_onnx(None, tmp_path, torch.zeros(1, 1, 8, 8), **stated)
-    assert not list(tmp_path.iterdir())
 
 
 def test_export_unknown_head_raises(tmp_path):
@@ -2528,18 +2484,14 @@ def test_a_gan_is_exported_without_its_discriminator(tmp_path, monkeypatch):
     assert export_to_onnx(model, tmp_path / "head", window)[1]["output_module"] == "Conv"
 
 
-@pytest.mark.parametrize(
-    ("patch_size", "overlap"),
-    [([128, 64], 16), ([128, 64], 0.25), ([1, 256, 256], "20%"), ([1, 256, 256], [0, 0.2, 0.2])],
-)
-def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypatch, patch_size, overlap):
-    # The window, its overlap in the pixels KonfAI's grid steps by, the input groups and the channels, from the config;
-    # a 2.5-D patch exports its slice, and the caller's file is read from a copy removed after.
+@pytest.mark.parametrize("patch_size", [[128, 64], [1, 256, 256]])
+def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypatch, patch_size):
+    # The window, the inputs and the channels, from the config; a 2.5-D patch exports its slice, and the caller's file is
+    # read from a copy removed after.
     from types import SimpleNamespace
 
     import konfai.export as export
     import konfai.network.network as network
-    from konfai.utils.utils import get_patch_slices_from_shape
 
     model = SimpleNamespace(train=lambda mode: None, named_forward=None, patch=None, parameters=list)
     monkeypatch.setattr(network, "ModelLoader", lambda _: SimpleNamespace(get_model=lambda **_: model))
@@ -2556,11 +2508,10 @@ def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypa
         "CT": {"groups_dest": {"CT": {"is_input": True}, "SEG": {"is_input": False}}},
         "MR": {"groups_dest": {"MR": {}}},
     }
-    patch = {"patch_size": patch_size, "overlap": overlap, "placement": "end"}
     config = {
         "Predictor": {
             "Model": {"classpath": "Probe", "Probe": {"in_channels": 2}},
-            "Dataset": {"groups_src": groups, "Patch": patch},
+            "Dataset": {"groups_src": groups, "Patch": {"patch_size": patch_size}},
         }
     }
     (tmp_path / "Prediction.yml").write_text(json.dumps(config))
@@ -2582,23 +2533,19 @@ def test_a_prediction_exports_on_the_window_konfai_tiles_with(tmp_path, monkeypa
         export.export_prediction(tmp_path / "Prediction.yml", tmp_path)
     export.export_prediction(tmp_path / "Prediction.yml", tmp_path, patch_size=[64] * len(patch_size))
     assert tuple(seen["examples"][0].shape) == (1, 2, *[64] * len(patch_size))
-    # An override's axis of 1 is the slice of a 2.5-D patch, as the config's is, and its overlap leaves with it.
+    # An override's axis of 1 is the slice of a 2.5-D patch, as the config's is.
     config["Predictor"]["Dataset"]["Patch"]["patch_size"] = [32] * len(patch_size)
     (tmp_path / "Prediction.yml").write_text(json.dumps(config))
     export.export_prediction(tmp_path / "Prediction.yml", tmp_path, patch_size=[1, *[64] * (len(patch_size) - 1)])
     assert tuple(seen["examples"][0].shape) == (1, 2, *[64] * (len(patch_size) - 1))
-    assert len(seen["patch_overlap"]) == len(patch_size) - 1
     # The slice's own axes free: the 2-D network reads each slice whole.
     export.export_prediction(tmp_path / "Prediction.yml", tmp_path, patch_size=[1, 0, 0])
-    assert seen["dynamic"] and seen["patch_overlap"] == [0, 0] and seen["examples"][0].shape == (1, 2, 64, 64)
+    assert seen["dynamic"] and seen["examples"][0].shape == (1, 2, 64, 64)
     seen.clear()
     seen.update(window)
-    slices = get_patch_slices_from_shape(patch_size, [1000] * len(patch_size), overlap)
     kept = [size for size in patch_size if size > 1]
-    steps = [sorted({region[axis].start for region in slices}) for axis, size in enumerate(patch_size) if size > 1]
-    assert seen["patch_overlap"] == [size - (starts[1] - starts[0]) for size, starts in zip(kept, steps, strict=True)]
     assert [tuple(example.shape) for example in seen["examples"]] == [(1, 2, *kept), (1, 1, *kept)]
-    assert seen["input_group"] == ["CT", "MR"] and seen["heads"] == ["Head"] and seen["placement"] == "end"
+    assert seen["heads"] == ["Head"]
     assert seen["extra_manifest"] == {"defaults": {"Probe": {}}, "parameters": False}
     # The files take their places once all are written: a refusal past the graph leaves those of the last export.
     before = {path.name: path.read_bytes() for path in tmp_path.iterdir()}
@@ -2659,7 +2606,7 @@ def test_a_prediction_exports_the_window_konfai_binds_where_its_config_states_no
 
     export.export_prediction(tmp_path / "Prediction.yml", tmp_path, output_module="Head")
     assert [tuple(example.shape) for example in seen["examples"]] == [(1, 1, *[traced] * 3)]
-    assert seen["dynamic"] is (side == 0) and seen["patch_overlap"] == (None if side else [0, 0, 0])
+    assert seen["dynamic"] is (side == 0)
 
 
 def _imported_anew(monkeypatch, name: str) -> None:
@@ -2752,7 +2699,6 @@ def test_an_app_fold_s_enter_is_exported_as_a_graph_the_manifest_names(tmp_path,
         "patch_combine": {
             "fusion:Surest": {
                 "enter": "model.fusion.Surest.enter",
-                "channels": 2,
                 "dtype": "uint8",
                 "per_model": False,
                 "conditions": {"kept": [], "needed": []},
@@ -2892,10 +2838,7 @@ def test_the_manifest_of_a_forward_names_each_of_its_outputs(tmp_path, monkeypat
     torch.save({"Model": {"Masked": Masked().state_dict()}}, tmp_path / "masked.pt")
     _, manifest = export_prediction("Prediction.yml", tmp_path / "out", tmp_path / "masked.pt")
     assert manifest["output_module"] == ["Logits", "Mask"] and manifest["output"]["channels"] == 2
-    assert [(o["name"], o["module"], o["channels"]) for o in manifest["outputs"]] == [
-        ("output_0", "Logits", 2),
-        ("output_1", "Mask", 1),
-    ]
+    assert manifest["outputs"] == [{"module": "Logits", "channels": 2}, {"module": "Mask", "channels": 1}]
 
 
 @pytest.mark.parametrize(("patch", "padded"), [({"size": [0, 0, 0]}, True), ({"size": None}, False), (None, False)])

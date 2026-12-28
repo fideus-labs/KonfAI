@@ -1026,13 +1026,7 @@ class AppService:
                     },
                 )
                 exported.append(Path(str(written)).name)
-            renames = self._normalize_bundled_prediction_configs(update, resolved_configs)
-            if onnx:
-                path = update / "manifest.json"
-                manifest = json.loads(path.read_text(encoding="utf-8"))
-                for read in [manifest["input"], *manifest.get("reads", [])]:
-                    read["group"] = renames.get(read["group"], read["group"])
-                path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            self._normalize_bundled_prediction_configs(update, resolved_configs)
 
         handle, tmp_app_json = tempfile.mkstemp(suffix="_app.json")
         try:
@@ -1178,19 +1172,17 @@ class AppService:
                 }
         return inputs, outputs
 
-    def _normalize_bundled_prediction_configs(self, bundle_path: Path, config_paths: list[str]) -> dict[str, str]:
+    def _normalize_bundled_prediction_configs(self, bundle_path: Path, config_paths: list[str]) -> None:
         """Rewrite the bundle's prediction config(s) onto the published-app dataset contract.
 
         konfai_apps stages inference inputs at ``./Dataset/P{idx}/Volume_{i}.<ext>`` in a temp workspace,
         so a runnable bundle must read group ``Volume_i`` from ``./Dataset``. A session Prediction.yml
         instead points at the session's absolute dataset path with the session's group names: packaged
         as-is it silently predicts on the TRAINING data. Only the bundle copy is rewritten (idempotent on
-        already-conformant configs), never the session file. Returns the new name of each group of
-        ``Prediction.yml``, the config the graph is exported from.
+        already-conformant configs), never the session file.
         """
         from konfai.utils.utils import split_path_spec
 
-        exported: dict[str, str] = {}
         for config_path in config_paths:
             bundled = bundle_path / Path(config_path).name
             if not bundled.exists():
@@ -1210,8 +1202,6 @@ class AppService:
                 dataset["groups_src"] = {renames[group]: spec for group, spec in groups_src.items()}
                 for spec in dataset["groups_src"].values():
                     self._rename_group_references(spec, renames)
-            if bundled.name == "Prediction.yml":
-                exported = renames
             filenames = dataset.get("dataset_filenames")
             if isinstance(filenames, list) and filenames:
                 # Keep each entry's accessor/format token (staging symlinks inputs with their original
@@ -1235,7 +1225,6 @@ class AppService:
                     if src in renames:
                         output["same_as_group"] = renames[src] + sep + dest
             bundled.write_text(yaml_dump_content(data), encoding="utf-8")
-        return exported
 
     #: Stage parameters that name a companion source group: what a rename of the groups must follow.
     _GROUP_REFERENCE_KEYS = frozenset(
