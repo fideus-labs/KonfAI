@@ -388,7 +388,7 @@ var takes = function (app) { // the files an app needs, one named scan, several 
 };
 var COMMANDS = {
   pair: function (app) { // a registration: impact-reg-konfai reads IMPACT-Reg's repository unless told another. Its uncertainty is how two presets disagree
-    var first = app.preset || app.presets[0], pairs = [first].concat(app.presets.filter(function (p) { return p !== first; })).slice(0, 2).map(function (p) { return app.name + (p ? "#" + p : ""); }), named = pairs[0];
+    var first = app.preset ?? app.presets[0], pairs = [first].concat(app.presets.filter(function (p) { return p !== first; })).slice(0, 2).map(function (p) { return app.name + (p ? "#" + p : ""); }), named = pairs[0];
     var wrote = "output/P000/" + (app.said.outputs && app.said.outputs.DisplacementField ? "DisplacementField.mha" : "Transform.h5");
     var home = app.ref.split(":")[0], away = home !== "VBoussot/ImpactReg", run = (away ? "KONFAI_IMPACTREG_REPO=" + word(home) + " " : "") + "impact-reg-konfai ", both = " -f fixed.nii.gz -m moving.nii.gz";
     var python = function (lines) { return "from pathlib import Path\n" + (away ? 'import os\n\nos.environ["KONFAI_IMPACTREG_REPO"] = ' + JSON.stringify(home) + "  # before the import\n" : "") + "from impact_reg_konfai.impact_reg import ImpactRegKonfAIApp\n\napp = ImpactRegKonfAIApp()\n" + lines; };
@@ -669,6 +669,8 @@ if (desk) (function () {
     tools = its; tools.dataset.ref = next; page = q(".tools:not([hidden]) .run"); score = q(".tools:not([hidden]) .score"); tuner = q(".tools:not([hidden]) konfai-fine-tuning");
   };
   take("");
+  var known = function (app, name) { return /^[\w.-]+$/.test(name) && Object.hasOwn(app.said.presets || {}, name) ? name : ""; }; // a preset of its app.json, by a name that a command can hold
+  var full = function () { return app.ref + (app.preset ? "#" + app.preset : ""); };
   var show = function () { // the task, where it runs, and what that takes
     var own = app === OWN, asked = location.hash.slice(1), pair = app.task === "registration", scratch, ready, lines, runs;
     task = own ? "training" : asked in CHAIN || asked === "training" ? asked : "inference"; if (!own && !does(app, task)) task = "inference";
@@ -701,13 +703,14 @@ if (desk) (function () {
       if (!page.running && CHAIN[task]) page.setAttribute("chain", CHAIN[task]);
       else if (page.running) { clearTimeout(after); after = setTimeout(function () { if (desk.open) here(); }, 500); } // a run keeps its steps; the task chosen meanwhile is the next one's
       [page, tuner, score].forEach(function (part) { part.dataset.title = app.title; });
-      [page].concat(app.tunes ? tuner : [], app.offers.includes("evaluation") && app.task !== "registration" ? score : []).forEach(function (part) { if ((part.getAttribute("ref") || "").split("#")[0] !== app.ref) part.setAttribute("ref", app.ref + (app.preset ? "#" + app.preset : "")); });
+      [page].concat(app.tunes ? tuner : [], app.offers.includes("evaluation") && app.task !== "registration" ? score : []).forEach(function (part) { if (tools.dataset.at !== full() && !part.running) { part.removeAttribute("ref"); part.setAttribute("ref", full()); } }); // set again even when alike: a preset chosen in it goes
+      tools.dataset.at = full();
       if (app.said.protocols) page.setAttribute("prompts", asks(app.said)); // clicks, a box or both, on the image
     }).catch(function () {});
   };
   desk.addEventListener("preset", function (e) { // chosen in the app's element: the address and the commands follow
     if (!app || !page.contains(e.target)) return;
-    app.preset = e.detail.preset; history.replaceState(history.state, "", address(app, task)); show();
+    app.preset = known(app, e.detail.preset); tools.dataset.at = full(); history.replaceState(history.state, "", address(app, task)); show();
   });
   var fav = star(function () { return app && app !== OWN ? [app].concat(card) : []; }); which.after(fav);
   var put = function (next) { // an app: its name, its picture
@@ -719,7 +722,7 @@ if (desk) (function () {
   var find = function (asked) { // its repository first, then the same method's models in another one
     var home = asked.split(":")[0], read = function (whose) { return cards(whose).then(function (all) {
       var found = all.filter(function (one) { return one.some(function (app) { return app.ref === asked; }); })[0];
-      if ((asked === ref || card.some(function (app) { return app.ref === asked; })) && found && found.length > card.length) { found.forEach(function (app) { if (app.ref === asked && preset && Object.hasOwn(app.said.presets || {}, preset)) app.preset = preset; }); card = !app || found.includes(app) ? found : found.map(function (one) { return plain(one.pick) === plain(app.pick) ? app : one; }); put(app || card.filter(function (app) { return app.ref === asked; })[0]); }
+      if ((asked === ref || card.some(function (app) { return app.ref === asked; })) && found && found.length > card.length) { found.forEach(function (app) { if (app.ref === asked && preset) app.preset = known(app, preset); }); card = !app || found.includes(app) ? found : found.map(function (one) { return plain(one.pick) === plain(app.pick) ? app : one; }); put(app || card.filter(function (app) { return app.ref === asked; })[0]); }
     }); };
     read(function (model) { return model.id === home; }).then(function () {
       if (asked !== ref) return;
@@ -732,8 +735,8 @@ if (desk) (function () {
     if (!ref && location.hash !== "#training") return desk.close();
     if (!desk.open) desk.showModal();
     if (!ref) { card = []; return put(OWN); }
-    if (app && app.ref === ref) return show();
-    app = null; card = []; q("h2").textContent = ref.split(":").pop(); q(".says").textContent = ""; q(".wait").textContent = "Reading the app on Hugging Face…"; q(".wait").hidden = false; q(".desk").hidden = which.hidden = true; uses.querySelectorAll("a").forEach(function (a) { a.hidden = true; });
+    if (app && app.ref === ref) { if (!page.running) app.preset = known(app, preset); return show(); }
+    app = null; card = []; q("h2").textContent = ref.split(":").pop(); q(".says").textContent = ""; q(".wait").textContent = "Reading the app on Hugging Face…"; q(".wait").hidden = false; q(".desk").hidden = which.hidden = fav.hidden = true; uses.querySelectorAll("a").forEach(function (a) { a.hidden = true; });
     find(ref);
   };
   var parts = function () { return [...desk.querySelectorAll("konfai-app, konfai-evaluation, konfai-fine-tuning, konfai-workflow")]; };
@@ -743,7 +746,7 @@ if (desk) (function () {
     return import(EDGE.replace("elements", "jobs")).then(function () {
       jobs = document.createElement("konfai-jobs"); document.body.append(jobs); stays = function () { return parts().some(kept); };
       jobs.addEventListener("open", function (e) {
-        var part = e.detail.element, its = part.closest(".tools"), to = its ? address({ ref: its.dataset.ref }, part.matches(".score") ? "evaluation" : part.matches(".run") ? part.getAttribute("chain").split(" ").pop() : "training") : "apps.html#training"; e.preventDefault();
+        var part = e.detail.element, its = part.closest(".tools"), to = its ? address({ ref: its.dataset.ref, preset: (its.dataset.at || "").split("#")[1] }, part.matches(".score") ? "evaluation" : part.matches(".run") ? part.getAttribute("chain").split(" ").pop() : "training") : "apps.html#training"; e.preventDefault();
         if (!desk.open) visit(to); else { history.replaceState(history.state, "", to); go(); }
         if (its && app && app.ref === its.dataset.ref) { alone = part === score; show(); }
       });

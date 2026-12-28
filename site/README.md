@@ -60,7 +60,7 @@ The plane of light over a picture is `design/scan.css`.
 `<konfai-app>` serves the inference, the evaluation and the uncertainty: its `chain` names the task, its parts are
 laid on the page's grid, and the image given stays from one task to the next. The preset chosen there goes into the
 commands of the window and into its address (`&preset=`). The star of a card keeps the method among the visitor's
-favorites, in this browser alone (`localStorage`, `konfai-favorites`): they come first, and a chip shows them alone.
+favorites, in this browser alone (`localStorage`, `konfai-favorites`): they come first at the next visit, and a chip shows them alone.
 An app of ours runs in the page when its folder holds the graph, and when each app it `needs` does too.
 `<konfai-fine-tuning>` and `<konfai-workflow>` serve the trainings.
 
