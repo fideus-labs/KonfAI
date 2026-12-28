@@ -409,7 +409,6 @@ svg.viz { display: block; width: 100%; }
 /* what comes out: the same slice in every place, its labels drawn when the packet lands */
 .targets .out { position: relative; aspect-ratio: 320 / 202; border-radius: 6px; background: url(assets/ship-ct.webp) center / cover; overflow: hidden; }
 .targets .out::after { content: ""; position: absolute; inset: 0; background: url(assets/ship-seg.webp) center / cover; }
-.targets em { position: absolute; top: 37px; right: 10px; padding: 1px 7px; font: 500 11px var(--mono); font-style: normal; color: var(--k-hue-ink); border: 1px solid color-mix(in srgb, var(--k-hue) 50%, transparent); border-radius: var(--k-r-pill); }
 @media (prefers-reduced-motion: no-preference) {
   .targets li { animation: ship-on 10s var(--k-ease) calc(var(--i) * 2s) infinite backwards; }
   .targets li::after { /* the packet: a square in a box as wide as the place, so a percentage is the place's width */

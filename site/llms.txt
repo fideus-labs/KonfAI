@@ -5,10 +5,11 @@
 ## Pages
 
 - [KonfAI](index.html): the hub. The life of a method in six stages (data, build, train, inspect, score, ship) with the tool of each, real screens, the published results, IMPACT, registration of pairs larger than memory, and where to start
-- [KonfAI Apps](apps.html): the gallery of published apps: a result of each method, what each app reads and gives, the command that runs it
+- [KonfAI Apps](apps.html): the published apps, a card per method, by task or by a search
+- [An app at work](apps.html#training): `apps.html?app=owner/repository:app` opens one over the gallery on its inference, `#evaluation`, `#uncertainty` or `#training`, in the browser tab or by its command, in Python or in 3D Slicer; `apps.html#training` trains a network of one's own
 - [KonfAI Scout](scout.html): the visual inspector, and a recorded report to read
 - [KonfAI Studio](studio.html): the chat UI over the MCP server, a recorded experiment to open, five films
-- [KonfAI Edge](edge.html): the apps in a browser tab with no server, under construction: choose an app, its images and a preset, and read the command of that run
+- [KonfAI Edge](edge.html): the engine that runs the apps in a browser tab with no server, and the two lines that put an app in a web page
 - [FidLab](fidlab.html): the agent that improves a method under FidOpt's judgement, under construction: what it does, what keeps it honest
 
 ## Documentation (on Read the Docs: https://konfai.readthedocs.io/en/latest/)

@@ -33,15 +33,41 @@ FidLab experiment.
 ## The gallery of apps
 
 No app is written in this site. `landing.js` asks the Hugging Face Hub for the public models tagged `konfai` and draws
-each repository from its own files, by the rules of "How it appears" in the documentation (`usage/packaging-apps`).
-`apps.html` and `edge.html` both show those tiles, most downloaded first, and the search of every page finds the same
-apps. To change what a tile says or shows, change the repository. A click on a tile opens the window that asks where to
-run the app; `apps.html?app=owner/repository:app` opens it directly.
+each from its own files, by the rules of "How it appears" in the documentation (`usage/packaging-apps`). To change what a
+card says or shows, change the repository.
+
+`apps.html` is where a visitor chooses: a card per method, a dozen at first, a search and the three tasks. A repository is
+one method and its app folders are that method's models, except FidOpt's (`GATHERED`): they gather methods of many
+authors, so there each app is a card of its own, named by its `app.json`.
+
+A click opens the app in a window over the gallery, a `<dialog>` of the same page: its images and Run on the left,
+what they give on the right, its commands folded under them. `apps.html?app=owner/repository:app` opens it directly;
+`#evaluation`, `#uncertainty` and `#training` name the task, and `apps.html#training` without an app is a training of
+one's own. Back, Escape and the cross return to the gallery; the app keeps its image, and a run goes on. A task shows
+when the repository has its files: `Evaluation*.yml`, `Uncertainty*.yml`, `Config.yml`. It runs in the page for the
+apps of the gallery's own authors that hold the `manifest.json` written by `konfai-apps bundle --onnx`, for the
+presets of `VBoussot/ImpactReg`, and for a fine-tuning when the app holds `model.train.onnx`; elsewhere its commands
+take the place of the fields.
 
 `OURS` in `landing.js` names the authors whose code this project vouches for: the others stand under "From other
-authors". When the Hub does not answer, `apps.html` says so and `edge.html` hides its form.
+authors". When the Hub does not answer, `apps.html` says so.
 
 The plane of light over a picture is `design/scan.css`.
+
+## KonfAI Edge
+
+`edge.html` presents KonfAI Edge and gives the two lines that put an app in another page. In the window of an app, one
+`<konfai-app>` serves the inference, the evaluation and the uncertainty: its `chain` names the task, its parts are
+laid on the page's grid, and the image given stays from one task to the next. `<konfai-fine-tuning>` and
+`<konfai-workflow>` serve the trainings.
+
+That training opens on the example of the dataset `VBoussot/konfai-demo` (`EXAMPLE` and `FOLDER` in `landing.js`): its
+`Config.yml`, its network `UNet.yml` and five small scans. The checkpoint it leaves joins the files of the example's `App/`
+folder, and the page runs that app on the scan the training held out. A visitor may also choose a folder of their own,
+which is all that remains when the dataset does not answer.
+
+Edge's package, NiiVue included, is the npm package `@fideus-labs/konfai-edge`, loaded from jsDelivr at the version `landing.js`
+names (`EDGE`): the same address every site loads, nothing to fetch or serve here.
 
 ## Publishing
 
@@ -57,11 +83,6 @@ To switch it on:
 
 The pages use relative links only, so they also serve from any sub-path or from another static host.
 `fidlab.html` says FidLab is under construction: its facts come from FidLab's own README.
-
-`edge.html` has the choice of the app, its images and its preset, and the evaluation and the uncertainty where the app
-has them. Until KonfAI Edge is released, it writes the command of that run. `EDGE` in `landing.js` is the address of the
-application: once set, the page loads `<konfai-app>` from it in place of the form. `?edge=http://127.0.0.1:<port>`
-previews a local one.
 
 The visual identity (fonts, tokens, components, the plane of light, the hero) is `design/` here; Studio imports the
 fonts, the tokens and `scan.css` from it.
