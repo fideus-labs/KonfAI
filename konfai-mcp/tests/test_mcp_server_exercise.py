@@ -222,14 +222,12 @@ def test_read_only_and_destructive_tools_are_hinted(load_mcp_server: Callable[[]
 def test_fidopt_run_leaves_the_corpus_to_fidopt_and_holds_its_default_gpu(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_mcp_server: Callable[[], ModuleType]
 ) -> None:
-    fake = tmp_path / "fidopt"
-    fake.write_text('#!/bin/sh\necho \'{"methods": [{"name": "lungmask"}]}\'\n')
-    fake.chmod(0o755)
-    monkeypatch.setenv("KONFAI_MCP_FIDOPT", str(fake))
+    monkeypatch.setenv("KONFAI_MCP_FIDOPT", str(tmp_path))  # it exists: the command itself is never run here
     monkeypatch.setenv("KONFAI_MCP_FIDOPT_ALLOWED", "check,run")
     monkeypatch.delenv("FIDOPT_DATA", raising=False)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     mcp_server = load_mcp_server()
+    monkeypatch.setattr(mcp_server.FIDOPT, "_cli", lambda *args: '{"methods": [{"name": "lungmask"}]}')
     # AMOS_CTCT_Seg has no folder of its own (it reads AMOS_CTCT): FidOpt resolves the corpus, not the server
     derived = mcp_server.FIDOPT.prepare_run("run", "lungmask", "AMOS_CTCT_Seg", None, None, False, None)
     assert derived["kwargs"]["args"] == ["run", "lungmask", "AMOS_CTCT_Seg"]
