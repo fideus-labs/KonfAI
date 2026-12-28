@@ -1902,6 +1902,7 @@ def initialize_session(
             )
         JOB_REGISTRY.ensure_no_active_job()
         shutil.rmtree(workspace)
+        JOB_REGISTRY.forget_session()
         workspace.mkdir(parents=True, exist_ok=True)
     WORKSPACE_LAYOUT.jobs_dir().mkdir(parents=True, exist_ok=True)
 
@@ -2399,11 +2400,7 @@ def _tool_delete_session(
     for job in active_jobs:
         JOB_REGISTRY.cancel(job.job_id)
     shutil.rmtree(workspace)
-    with JOB_REGISTRY.lock:
-        # Only forget this session's jobs; other sessions' records must survive a delete.
-        for job_id, job in list(JOB_REGISTRY.jobs.items()):
-            if job.session == WORKSPACE_LAYOUT.current_session:
-                JOB_REGISTRY.jobs.pop(job_id, None)
+    JOB_REGISTRY.forget_session()
     return {"deleted": WORKSPACE_LAYOUT.current_session, "path": str(workspace)}
 
 

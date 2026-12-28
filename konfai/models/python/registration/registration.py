@@ -34,7 +34,7 @@ class VoxelMorph(network.Network):
         },
         outputs_criterions: dict[str, network.TargetCriterionsLoader] = {"default": network.TargetCriterionsLoader()},
         dim: int = 3,
-        channels: list[int] = [4, 16, 32, 32, 32],
+        channels: list[int] = [2, 16, 32, 32, 32],
         block_config: blocks.BlockConfig = blocks.BlockConfig(),
         nb_conv_per_stage: int = 2,
         downsample_mode: str = "MAXPOOL",

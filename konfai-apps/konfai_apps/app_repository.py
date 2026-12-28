@@ -35,13 +35,12 @@ import subprocess  # nosec B404
 import sys
 import tempfile
 import time
-import types
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, is_dataclass
 from enum import Enum
 from pathlib import Path, PurePosixPath
-from typing import Any, Literal, Union, get_args, get_origin
+from typing import Any, Literal, get_args, get_origin
 
 import requests
 from huggingface_hub import HfApi, constants, hf_hub_download, snapshot_download
@@ -49,7 +48,14 @@ from huggingface_hub.hf_api import RepoFolder
 from huggingface_hub.repocard import metadata_load
 from konfai import RemoteServer
 from konfai.config_schema import declared_defaults
-from konfai.utils.config import Choices, Range, _coerce_config_value, _resolve_annotation, _unescape_key_component
+from konfai.utils.config import (
+    Choices,
+    Range,
+    _coerce_config_value,
+    _resolve_annotation,
+    _unescape_key_component,
+    _unwrap,
+)
 from konfai.utils.errors import ConfigError
 from konfai.utils.hub import split_model_ref
 from konfai.utils.utils import SUPPORTED_FORMATS, is_windows_absolute_path, split_format_level, split_path_spec
@@ -134,22 +140,10 @@ def _resolved(cls: type, param: inspect.Parameter) -> inspect.Parameter:
         return param
 
 
-def _base(annotation: Any) -> Any:
-    """The type a parameter binds, read as the config binder reads it: ``Annotated[T, ...]`` -> ``T``, then
-    ``T | None`` -> ``T``."""
-    if getattr(annotation, "__metadata__", None) is not None:
-        annotation = get_args(annotation)[0]
-    if get_origin(annotation) in (Union, types.UnionType):
-        members = [member for member in get_args(annotation) if member is not type(None)]
-        if len(members) == 1:
-            return members[0]
-    return annotation
-
-
 def _fields(annotation: Any) -> dict[str, inspect.Parameter]:
     """The keyword arguments of the class ``annotation`` binds (none when it binds no class), each annotation as the
     binder resolves it (``_resolved``)."""
-    cls = _base(annotation)
+    cls = _unwrap(annotation)[0]
     if not inspect.isclass(cls):
         return {}
     try:
@@ -173,7 +167,7 @@ def _declared(model_class: type, keys: list[str]) -> Any:
     """
     annotation: Any = model_class
     for depth, key in enumerate(keys):
-        base = _base(annotation)
+        base = _unwrap(annotation)[0]
         if get_origin(base) is dict:
             annotation = get_args(base)[1]
         elif depth == 0 or is_dataclass(base):
@@ -196,7 +190,7 @@ def _check_value(value: Any, annotation: Any, where: str) -> None:
     """
     if value is None or value == "None" or annotation is inspect.Parameter.empty or isinstance(annotation, str):
         return
-    base = _base(annotation)
+    base = _unwrap(annotation)[0]
     if get_origin(base) is Literal:
         if not any(str(value) == str(choice) for choice in get_args(base)):
             raise AppRepositoryError(f"Cannot apply --set '{where}': '{value}' is not one of {list(get_args(base))}.")
@@ -788,7 +782,7 @@ def _apply_overrides(
         value = _override_value(override, raw_value)
         # YAML reads a digit string as a number and drops its leading zeros ('01' -> 1): a string the model declares,
         # or one the config holds (a layers_mask bitmask), keeps the text given.
-        if declared is not None and _base(declared) is str and isinstance(value, int | float):
+        if declared is not None and _unwrap(declared)[0] is str and isinstance(value, int | float):
             value = raw_value.strip()
         elif isinstance(node.get(leaf), str) and type(value) is int and str(value) != raw_value.strip():
             value = raw_value.strip()

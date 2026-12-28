@@ -85,6 +85,7 @@ from konfai.data.transform import (
     Variance,
     Write,
 )
+from konfai.utils.budget import sweep_share
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import DatasetManagerError, TransformError
 
@@ -938,7 +939,7 @@ def budget_for(manager: DatasetManager, route: Route) -> float | None:
     low, high = 1.0, float(2**48)
     for _ in range(64):
         middle = (low + high) / 2
-        manager.set_memory_budget(middle)
+        manager.set_memory_budget(sweep_share(middle))
         if min(_sweep_height(manager, sweeps) for sweeps in segments.values()) < rows:
             low = middle
         else:

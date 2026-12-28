@@ -47,7 +47,7 @@ from konfai.data.patching.sweep import (
     _SweepMember,
 )
 from konfai.data.transform import LocalityKind, Reduce, Resample, Save, Transform
-from konfai.utils.budget import format_bytes
+from konfai.utils.budget import format_bytes, sweep_share
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import KonfAIWarning, PatchError
 
@@ -102,7 +102,7 @@ class CaseMaterializer:
         sweeps size their slabs against, and the device the chain runs on for this call (opt-in,
         and only here: the transformer's rank is the one caller that knows its device)."""
         self.manager._set_rewrite(rewrite)
-        self.manager.set_memory_budget(fallback_budget_bytes)
+        self.manager.set_memory_budget(sweep_share(fallback_budget_bytes))  # as the plan cuts
         try:
             with self.manager._chain_device_scope(device):
                 yield

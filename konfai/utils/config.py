@@ -863,17 +863,18 @@ def _resolve_annotation(function, annotation, section_key: str, name: str):
         ) from exc
 
 
-def _unwrap_optional(annotation) -> tuple[Any, bool]:
-    """Return ``(bound type, was Optional[X])``. Only ``X | None`` collapses to ``X``; a genuine union
-    (``float | str``) is kept intact."""
-    origin = get_origin(annotation)
-    if origin not in {Union, types.UnionType}:
-        return annotation, False
-
-    args = [arg for arg in get_args(annotation) if arg not in {type(None), types.NoneType}]
-    if len(args) == 1:
-        return args[0], True
-    return annotation, False
+def _unwrap(annotation: Any) -> tuple[Any, bool, tuple[Any, ...]]:
+    """``(bound type, was Optional, hints)`` of ``T | None`` and ``Annotated[T, *hints]``, one inside the other or not.
+    Only ``X | None`` collapses to ``X``; a genuine union (``float | str``) is kept intact."""
+    hints = getattr(annotation, "__metadata__", ())
+    bare = get_args(annotation)[0] if hints else annotation
+    if get_origin(bare) not in {Union, types.UnionType}:
+        return bare, False, hints
+    members = [member for member in get_args(bare) if member is not types.NoneType]
+    if len(members) > 1:
+        return bare, False, hints
+    inner = getattr(members[0], "__metadata__", ())
+    return get_args(members[0])[0] if inner else members[0], True, hints + inner
 
 
 def _admits_none(annotation: object) -> bool:
@@ -1132,9 +1133,7 @@ def _bind_config_object(config: Config, param: inspect.Parameter, annotation, is
 def _bind_parameter(function, config: Config, param: inspect.Parameter, section_key: str) -> object:
     """The config-bound value for one signature parameter, or ``_SKIP`` (dispatch by annotation kind)."""
     annotation = _resolve_annotation(function, param.annotation, section_key, param.name)
-    if hasattr(annotation, "__metadata__"):  # Annotated[T, meta]: bind on T, meta is a UI hint
-        annotation = get_args(annotation)[0]
-    annotation, is_optional = _unwrap_optional(annotation)
+    annotation, is_optional, _ = _unwrap(annotation)
     # After unwrapping, so ``Literal[X] | None`` binds as a literal (or None).
     if get_origin(annotation) is Literal:
         return _bind_literal(config, param, annotation, is_optional, section_key)

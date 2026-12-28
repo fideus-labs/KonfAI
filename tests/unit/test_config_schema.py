@@ -154,6 +154,7 @@ class _Net:
         self,
         mode: Annotated[Literal["fast", 2], "How it runs."] = "fast",
         size: Annotated[int | None, Range(1, 8), "Its size."] = None,
+        depth: Annotated[int, Range(1, 4)] | None = None,
         specs: dict[str, _Spec] | None = None,
     ) -> None:
         pass
@@ -168,8 +169,14 @@ def test_a_class_s_schema_carries_its_types_defaults_and_hints() -> None:
     spec = schema["definitions"][f"{_Spec.__module__}.{_Spec.__qualname__}"]
     assert spec["properties"]["ref"]["examples"] == ["a", "b"] and spec["required"] == ["ref"]
     validator = jsonschema.Draft7Validator(schema)
-    assert validator.is_valid({"mode": 2, "size": 4, "specs": {"x": {"ref": "c", "pca": 3}}})
-    for wrong in ({"mode": "slow"}, {"size": 9}, {"specs": {"x": {"pca": 3}}}, {"specs": {"x": {"ref": "a", "pc": 1}}}):
+    assert validator.is_valid({"mode": 2, "size": 4, "depth": 4, "specs": {"x": {"ref": "c", "pca": 3}}})
+    for wrong in (
+        {"mode": "slow"},
+        {"size": 9},
+        {"depth": 5},
+        {"specs": {"x": {"pca": 3}}},
+        {"specs": {"x": {"ref": "a", "pc": 1}}},
+    ):
         assert not validator.is_valid(wrong), wrong
 
 

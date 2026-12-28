@@ -76,6 +76,15 @@ def test_a_numpy_scalar_is_spelled_as_a_plain_scalar() -> None:
     assert type(spelled) is float and spelled == 1.5
 
 
+def test_a_dataset_option_is_spelled_as_the_config_holds_it() -> None:
+    options = {"subset": Path("train.txt"), "validation": np.float64(0.5)}
+    tree = api._transform_tree("T", "./Raw:mha", {}, None, "error", 0, False, options)
+    assert (tree["Transformer"]["Dataset"]["subset"], type(tree["Transformer"]["Dataset"]["validation"])) == (
+        "train.txt",
+        float,
+    )
+
+
 def test_a_config_file_is_copied_not_rewritten(tmp_path: Path) -> None:
     """Reading a config rewrites it; a caller's file is not this call's to rewrite."""
     source = tmp_path / "Prediction.yml"

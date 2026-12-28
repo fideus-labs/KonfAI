@@ -29,11 +29,20 @@ import sys
 import threading
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import pytest
 import ruamel.yaml
-from konfai.utils.config import Config, _load_tree, _write_tree, apply_config, config, initializing, strict_config
+from konfai.utils.config import (
+    Config,
+    Range,
+    _load_tree,
+    _write_tree,
+    apply_config,
+    config,
+    initializing,
+    strict_config,
+)
 from konfai.utils.errors import ConfigError
 from konfai.utils.utils import OverlapSpec
 
@@ -228,6 +237,16 @@ def test_apply_config_binds_optional_literal(write_config) -> None:
             self.mode = mode
 
     assert apply_config("Root")(Root)().mode == "eval"
+
+
+def test_apply_config_binds_a_type_annotated_inside_an_optional(write_config) -> None:
+    write_config("Root:\n  size: 4\n")
+
+    class Root:
+        def __init__(self, size: Annotated[int, Range(1, 8)] | None = None) -> None:
+            self.size = size
+
+    assert apply_config("Root")(Root)().size == 4
 
 
 def test_apply_config_materializes_non_string_literal_default(write_config) -> None:

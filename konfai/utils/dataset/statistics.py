@@ -270,8 +270,8 @@ def _update_pieces(block: np.ndarray) -> Iterator[np.ndarray]:
 
 def _quantile_positions(count: int, q: float) -> tuple[int, int, float]:
     """The two order statistics ``numpy.quantile(..., method='linear')`` interpolates between, and the
-    weight: the same arithmetic as numpy's ``_compute_virtual_index`` (alpha = beta = 1)."""
-    virtual = count * q + (1 + q * (1 - 1 - 1)) - 1
+    weight, computed as numpy computes them."""
+    virtual = (count - 1) * q
     if virtual >= count - 1:
         return count - 1, count - 1, 0.0
     if virtual < 0:

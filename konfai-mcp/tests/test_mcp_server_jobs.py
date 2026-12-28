@@ -509,6 +509,23 @@ def test_job_registry_rejects_active_session() -> None:
         registry.ensure_no_active_job()
 
 
+def test_a_session_whose_workspace_goes_takes_its_jobs_and_no_other_session_s(tmp_path: Path) -> None:
+    registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
+    for session in ("default", "other"):
+        registry.jobs[session] = Job(
+            job_id=session,
+            session=session,
+            kind="train",
+            command=["echo"],
+            cwd=tmp_path,
+            log_path=tmp_path / "job.log",
+            config_path=tmp_path / "Config.yml",
+            status="error",
+        )
+    registry.forget_session()
+    assert list(registry.jobs) == ["other"]
+
+
 def test_job_registry_latest_and_get_unknown(tmp_path: Path) -> None:
     registry = JobRegistry(workspace_layout=WorkspaceLayout(tmp_path))
     first = Job(

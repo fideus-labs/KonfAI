@@ -184,7 +184,7 @@ def test_voxelmorph_warps_in_two_and_three_dimensions(dim: int, rigid: bool) -> 
     shape = [32] * dim
     moved = _run_graph(
         VoxelMorph(dim=dim, shape=shape, rigid=rigid),
-        torch.randn(1, 3, *shape),
+        torch.randn(1, 1, *shape),
         torch.randn(1, 1, *shape),
     )
     assert moved.shape == (1, 1, *shape)
@@ -229,7 +229,7 @@ def test_rigid_head_regresses_a_rotation_not_only_a_translation() -> None:
 
     moving = torch.zeros(1, 1, 32, 32)
     moving[0, 0, 8:12, :] = 1.0
-    moved = _run_graph(model, torch.zeros(1, 3, 32, 32), moving)
+    moved = _run_graph(model, torch.zeros(1, 1, 32, 32), moving)
 
     assert not torch.allclose(moved, moving, atol=1e-3)
 
@@ -460,7 +460,7 @@ DOCUMENTED_MODEL_SPECS: dict = {
     ),
     "CycleGanGeneratorV1": (
         lambda: diffusionGan.CycleGanGeneratorV1(dim=2),
-        [(1, 3, 16, 16), (1, 3, 16, 16)],
+        [(1, 1, 16, 16), (1, 1, 16, 16)],
     ),
     "CycleGanGeneratorV2": (
         lambda: diffusionGan.CycleGanGeneratorV2(dim=2, channels=_SMALL),
@@ -477,7 +477,7 @@ DOCUMENTED_MODEL_SPECS: dict = {
         lambda: cStyleGan.Generator(patch=None, dim=2, channels=_SMALL, z_dim=8, c_dim=2, w_dim=8),
         None,
     ),
-    "VoxelMorph": (lambda: VoxelMorph(dim=2, shape=[32, 32]), [(1, 3, 32, 32), (1, 1, 32, 32)]),
+    "VoxelMorph": (lambda: VoxelMorph(dim=2, shape=[32, 32]), [(1, 1, 32, 32), (1, 1, 32, 32)]),
     "Representation": (lambda: Representation(), [(1, 1, 8, 8, 8)] * 3),
     "MIND": (lambda: MIND(dim=2), [(1, 1, 16, 16)]),
 }

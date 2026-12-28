@@ -40,7 +40,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal, NamedTuple, Union, get_args, get_origin
 
-from konfai.utils.config import Choices, Config, Range, _admits_none, _resolve_annotation, _unwrap_optional
+from konfai.utils.config import Choices, Config, Range, _admits_none, _resolve_annotation, _unwrap
 from konfai.utils.errors import ConfigError, KonfAIError
 
 #: Each workflow's config file, root key and root class.
@@ -132,11 +132,7 @@ class _SchemaBuilder:
 
     def value(self, annotation: object) -> dict[str, Any]:
         """The schema of a value the binder coerces (never a nested config object)."""
-        metadata: tuple = ()
-        if hasattr(annotation, "__metadata__"):
-            annotation, *rest = get_args(annotation)
-            metadata = tuple(rest)
-        annotation, optional = _unwrap_optional(annotation)
+        annotation, optional, metadata = _unwrap(annotation)
         schema = self._value(annotation)
         hints: dict[str, Any] = {}
         for hint in metadata:
@@ -203,8 +199,7 @@ class _SchemaBuilder:
                 annotation = _resolve_annotation(owner, parameter.annotation, owner.__name__, parameter.name)
             except Exception:
                 annotation = Any
-            bare = get_args(annotation)[0] if hasattr(annotation, "__metadata__") else annotation
-            bare, optional = _unwrap_optional(bare)
+            bare, optional, _ = _unwrap(annotation)
             if self._is_object(bare):
                 key = getattr(bare, "_key", None)
                 if key is None:  # bound at this same level

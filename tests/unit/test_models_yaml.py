@@ -1123,6 +1123,14 @@ def test_unetr_hidden_size_is_tunable() -> None:
     assert logits.shape == (2, OUT_CHANNELS, IMG, IMG, IMG)
 
 
+def test_unetr_widths_are_tunable_one_by_one() -> None:
+    net = _build_unetr({"f1": 6, "f2": 20, "f4": 40, "f8": 24})
+    net.eval()
+    with torch.no_grad():
+        logits = net.forward_tensor(torch.randn(1, 1, IMG, IMG, IMG))
+    assert logits.shape == (1, OUT_CHANNELS, IMG, IMG, IMG)
+
+
 # =========================================================================================== #
 # VGG-16: the torchvision-exact VGG-16 feature extractor: pretrained weights drive five named
 # outputs.

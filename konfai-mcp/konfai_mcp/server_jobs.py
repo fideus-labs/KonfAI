@@ -563,6 +563,11 @@ class JobRegistry:
                 self.refresh(job)
             return [job for job in jobs if job.status in ACTIVE_STATUS]
 
+    def forget_session(self) -> None:
+        """Drop the current session's jobs, whose records went with its workspace, and no other session's."""
+        with self.lock:
+            self.jobs = {i: job for i, job in self.jobs.items() if job.session != self.workspace_layout.current_session}
+
     def find_device_conflicts(self, devices: list[str] | None) -> list[Job]:
         """Return the active jobs whose device set overlaps ``devices``. An unknown set (None) overlaps every one."""
         return [

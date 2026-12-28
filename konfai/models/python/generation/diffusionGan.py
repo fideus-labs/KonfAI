@@ -601,13 +601,13 @@ class CycleGanGeneratorV1(network.Network):
         )
         self.add_module(
             "Generator_A_to_B",
-            GeneratorV1.GeneratorBlock(32, dim),
+            GeneratorV1.GeneratorBlock(32, dim, in_channels=1),
             in_branch=[0],
             out_branch=["pB"],
         )
         self.add_module(
             "Generator_B_to_A",
-            GeneratorV1.GeneratorBlock(32, dim),
+            GeneratorV1.GeneratorBlock(32, dim, in_channels=1),
             in_branch=[1],
             out_branch=["pA"],
             training=True,  # B to A closes the cycle in training; a prediction translates A to B

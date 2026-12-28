@@ -46,7 +46,6 @@ parameters:
   f2: 32
   f4: 64
   f8: 128
-  cat8: 256
   proj_shape: [-1, 2, 2, 2, "${hidden_size}"]
   proj_axes: [0, 4, 1, 2, 3]
   res_configs:
@@ -311,7 +310,8 @@ modules:
         in_branch: [0]
         out_branch: [0]
         args:
-          in_channels: ${cat8}
+          in_channels:
+            $multiply: ["${f8}", 2]
           out_channels: ${f8}
           block_configs: ${res_configs}
           dim: ${dim}
@@ -338,7 +338,8 @@ modules:
         in_branch: [0]
         out_branch: [0]
         args:
-          in_channels: ${f8}
+          in_channels:
+            $multiply: ["${f4}", 2]
           out_channels: ${f4}
           block_configs: ${res_configs}
           dim: ${dim}
@@ -365,7 +366,8 @@ modules:
         in_branch: [0]
         out_branch: [0]
         args:
-          in_channels: ${f4}
+          in_channels:
+            $multiply: ["${f2}", 2]
           out_channels: ${f2}
           block_configs: ${res_configs}
           dim: ${dim}
@@ -392,7 +394,8 @@ modules:
         in_branch: [0]
         out_branch: [0]
         args:
-          in_channels: ${f2}
+          in_channels:
+            $multiply: ["${f1}", 2]
           out_channels: ${f1}
           block_configs: ${res_configs}
           dim: ${dim}

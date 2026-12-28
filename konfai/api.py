@@ -319,7 +319,7 @@ def _transform_tree(
     dataset_tree: dict[str, object] = {"dataset_filenames": _dataset_filenames(datasets), "groups_src": groups_src}
     if memory_budget is not None:
         dataset_tree["memory_budget"] = memory_budget
-    dataset_tree.update(dict(dataset_options or {}))
+    dataset_tree |= {key: _yaml_safe(value, f"dataset_options.{key}") for key, value in (dataset_options or {}).items()}
     return {
         "Transformer": {
             "name": name,
@@ -472,7 +472,7 @@ def evaluate(
         for output, targets in metrics.items()
     }
     dataset_tree: dict[str, object] = {"dataset_filenames": _dataset_filenames(datasets), "groups_src": groups_src}
-    dataset_tree.update(dict(dataset_options or {}))
+    dataset_tree |= {key: _yaml_safe(value, f"dataset_options.{key}") for key, value in (dataset_options or {}).items()}
     tree = {"Evaluator": {"train_name": name, "metrics": metrics_tree, "Dataset": dataset_tree}}
 
     from konfai.evaluator import build_evaluate

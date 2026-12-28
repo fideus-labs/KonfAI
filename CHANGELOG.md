@@ -22,6 +22,12 @@ and `fold_pre` of `export_layers`, `fold_post`, `write_manifest`, `model_filenam
 `export_folds`, `export_case_statistic` and `floats_cast_to_integers`. The manifest no longer repeats what the configs
 state. A stage of your own that declared `alters_values` can drop it: only the compiler read it.
 
+#### Two model YAMLs lose a parameter that did not do what it said
+
+`PlainConvUNet.yml` no longer takes `n_conv_per_stage` nor `n_conv_per_stage_decoder`, which it did not read: use
+`segmentation.plainconvunet.PlainConvUNet` for another number of convolutions. `UNETR.yml` no longer takes `cat8`: its
+widths `f1`, `f2`, `f4` and `f8` are set one by one, where another value than the default stopped the model.
+
 #### Studio: no Deploy pane
 
 Studio no longer serves `/api/apps/web` nor `/api/apps/web/file`, and its apps window has no Deploy button: the pane ran
@@ -460,6 +466,12 @@ spacing, an origin or a direction: most of it came back as zeros
 - **model**: a residual block with a stride and as many channels out as in (`UNet` with `block_type: Res`) strides its
 skip too, where the sum stopped on two sizes
 - **model**: `ConvNeXt` refuses `widths` and `depths` of different lengths: with fewer widths, the last stages were left out
+- **model**: `VoxelMorph` takes two images of one channel by default, and `CycleGanGeneratorV1` an image of one: the
+default of each expected more channels than it is given, and stopped at the first convolution
+- **config**: a parameter annotated `Annotated[int, Range(1, 8)] | None` takes the value of the file, which was ignored
+- **transform**: a case written region by region stays in the memory budget: its regions took all of it, beside the
+chunks kept in memory
+- **api**: `dataset_options` takes a `Path` or a NumPy number
 - **vram**: after a forward the card could not hold, the next window is sized from what the card holds once that forward
 is freed
 - **train**: a score that is NaN, as a Dice over background alone, is no score: as the first one, it stayed the best, so
@@ -516,6 +528,7 @@ that file names
 a graph of the old ones
 - **export**: a model with modules that run in training alone (`training: true`), such as a GAN, is exported as it
 predicts: the export ran them, and stopped on the image they read
+- **mcp**: `initialize_session(overwrite=True)` forgets the jobs of the session it empties: their failures still counted
 - **mcp**: `package_app_from_session(onnx=True)` exports a model naming sub-networks (`Model.graphs`) on the session's
 cases
 - **apps**: `bundle` takes a checkpoint from the Hugging Face cache, where its name links to a file without a suffix: it
