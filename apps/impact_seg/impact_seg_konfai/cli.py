@@ -21,7 +21,7 @@ Exposes the app operations with segmentation vocabulary: ``segment`` / ``eval`` 
 
 import argparse
 
-from konfai_apps.cli import build_app_cli
+from konfai_apps.cli import add_member_counts, build_app_cli, member_counts
 
 IMPACT_SEG_KONFAI_REPO = "HCedric/IMPACTSeg"
 
@@ -33,22 +33,14 @@ def _add_selection(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_infer_knobs(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--ensemble", type=int, default=0, help="Size of model ensemble.")
-    parser.add_argument("--tta", type=int, default=0, help="Number of Test-Time Augmentations.")
-    parser.add_argument(
-        "--mc", type=int, default=0, help="Monte Carlo dropout: not implemented, any value but 0 is refused."
-    )
-
-
 main = build_app_cli(
     "impact-seg-konfai",
     "IMPACT-Seg (KonfAI app wrapper): multimodal segmentation.",
     resolve_app=lambda args: f"{IMPACT_SEG_KONFAI_REPO}:{args.model}",
     repo=IMPACT_SEG_KONFAI_REPO,
     add_selection=_add_selection,
-    add_infer_knobs=_add_infer_knobs,
-    resolve_infer=lambda args: {"ensemble": args.ensemble, "ensemble_models": [], "tta": args.tta, "mc": args.mc},
+    add_infer_knobs=add_member_counts,
+    resolve_infer=member_counts,
     infer_command="segment",
 )
 

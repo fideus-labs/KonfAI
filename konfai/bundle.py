@@ -47,7 +47,7 @@ def _require_monai() -> Any:
     try:
         import monai.bundle
     except ImportError as error:
-        raise ConfigError("MONAI Bundles need MONAI.", "pip install konfai[monai] (or: pip install monai)") from error
+        raise ConfigError("MONAI Bundles need MONAI.", "pip install 'konfai[monai]'") from error
     return monai
 
 

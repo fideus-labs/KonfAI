@@ -19,7 +19,6 @@
 
 import gc
 import os
-import sys
 import weakref
 from collections import Counter
 from pathlib import Path
@@ -123,54 +122,39 @@ def test_disabled_or_oversized_path_cache_loads_without_retaining(tmp_path, monk
     assert composite._state_cache_bytes == 0 and not composite._state_cache
 
 
-@pytest.mark.parametrize(
-    "replacement",
-    [
-        "in_place",
-        "atomic",
-        pytest.param(
-            "preserved_mtime",
-            marks=pytest.mark.skipif(
-                sys.platform == "win32",
-                reason="Windows st_ctime is the creation time: the rewrite keeps every stat field",
-            ),
-        ),
-    ],
-)
-def test_single_member_reloads_when_its_file_changes(tmp_path, monkeypatch, replacement) -> None:
+def _rewrite(path: Path, scale: float) -> None:
+    """As a training writes a checkpoint over the last one."""
+    staging = path.with_suffix(".tmp")
+    torch.save(_payload(scale), staging)
+    staging.replace(path)
+
+
+def test_a_model_keeps_the_weights_it_began_with(tmp_path) -> None:
+    """A training that still runs rewrites ``resume_latest.pt``, and deletes the best checkpoint it improves on."""
+    path = _paths(tmp_path, 1)[0]
     composite = ModelComposite(PayloadNet(), Mean())
-    paths = _paths(tmp_path, 1)
-    path = paths[0]
-    reads = _count_reads(composite, monkeypatch)
+    composite.load([path])
+    _rewrite(path, 9.0)
+    assert composite._model_for_index(0).scale == 1
+    path.unlink()
+    assert composite._model_for_index(0).scale == 1
+
+
+@pytest.mark.parametrize("budget", [1.0, 0])
+@pytest.mark.parametrize("gone", [False, True])
+@pytest.mark.parametrize("read_before", [False, True])
+def test_a_member_to_load_is_the_one_the_run_began_with(tmp_path, budget, gone, read_before) -> None:
+    paths = _paths(tmp_path, 2)
+    composite = ModelComposite(PayloadNet(), Mean(), checkpoint_cache_gib=budget)
     composite.load(paths)
     assert composite._model_for_index(0).scale == 1
-    before = path.stat()
-    if replacement == "atomic":
-        temporary = tmp_path / "replacement.pt"
-        torch.save(_payload(9.0), temporary)
-        temporary.replace(path)
-    else:
-        torch.save(_payload(9.0), path)
-        if replacement == "preserved_mtime":
-            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
-        elif path.stat().st_mtime_ns == before.st_mtime_ns:
-            # A rewrite inside the file system's timestamp tick (Windows): the next tick tells it apart.
-            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000))
-    assert composite._model_for_index(0).scale == 9
-    assert reads[str(path)] == 2
-
-
-def test_a_growing_cached_member_evicts_the_least_recently_used_reloadable_member(tmp_path) -> None:
-    paths = _paths(tmp_path, 3)
-    composite = ModelComposite(PayloadNet(), Mean(), checkpoint_cache_gib=54000 / 1024**3)
-    composite.load(paths)
-    for index in range(3):
-        composite._model_for_index(index)
-    composite._model_for_index(0)  # refresh 0: 2 is older when 1 grows
-    torch.save(_payload(8.0, elements=8192), paths[1])
-    assert composite._model_for_index(1).scale == 8
-    assert list(composite._state_cache) == [0, 1]
-    assert composite._state_cache_bytes <= 54000
+    if read_before:
+        assert composite._model_for_index(1).scale == 2
+    os.link(paths[0], tmp_path / "held.pt")  # an app's workspace links the checkpoint: the same file
+    assert composite._model_for_index(0).scale == 1
+    paths[1].unlink() if gone else _rewrite(paths[1], 9.0)
+    with pytest.raises(PredictorError, match="changed or was removed"):
+        composite._model_for_index(1)
 
 
 def test_a_file_modified_during_deserialization_is_refused(tmp_path, monkeypatch) -> None:
@@ -297,12 +281,10 @@ def test_invalid_cache_budget_is_refused(budget) -> None:
 
 
 def test_predictor_keeps_urls_reloadable_instead_of_retaining_downloaded_payloads(monkeypatch) -> None:
-    from konfai.predictor.workflow import Predictor
+    from konfai.predictor.workflow import checkpoint_sources
 
-    predictor = object.__new__(Predictor)
-    predictor.path_to_models = ["https://example.invalid/fold.pt"]
     monkeypatch.setattr(torch.hub, "load_state_dict_from_url", lambda **kwargs: pytest.fail("eager download"))
-    assert predictor._load() == predictor.path_to_models
+    assert checkpoint_sources(["https://example.invalid/fold.pt"]) == ["https://example.invalid/fold.pt"]
 
 
 def test_checkpoint_cache_budget_binds_from_real_prediction_config_and_reaches_composite(tmp_path, monkeypatch) -> None:
@@ -474,20 +456,16 @@ def test_a_custom_loader_a_single_model_and_a_weightless_one_are_not_kept_reside
     assert not any(composite.keep_resident() for composite in (custom, single, weightless))
 
 
-def test_a_resident_member_whose_file_changes_is_loaded_again_beside_the_others(tmp_path, monkeypatch) -> None:
-    """A member whose file changed on disk is read again, into weights of its own: the resident members
-    keep theirs."""
+def test_resident_members_keep_their_weights_when_a_file_changes(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(vram, "resident_room", lambda device: float("inf"))
     paths = [tmp_path / f"fold-{index}.pt" for index in range(3)]
     for path, source in zip(paths, _fold_sources(3), strict=True):
         torch.save(source, path)
+    before = [_fold_composite(paths)(batch, ["out"]) for batch in _fold_batches(2)]
     composite = _fold_composite(paths)
     assert composite.keep_resident()
-    reads = _count_reads(composite, monkeypatch)
     torch.save(_fold_sources(1, first_seed=7)[0], paths[1])
-    outputs = [composite(batch, ["out"]) for batch in _fold_batches(2)]
-    assert reads == Counter({str(paths[1]): 1})
-    _assert_same_outputs([_fold_composite(paths)(batch, ["out"]) for batch in _fold_batches(2)], outputs)
+    _assert_same_outputs(before, [composite(batch, ["out"]) for batch in _fold_batches(2)])
 
 
 def test_released_members_load_per_batch_again_and_predict_the_same_bits(monkeypatch) -> None:

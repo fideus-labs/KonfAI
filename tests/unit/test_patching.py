@@ -34,6 +34,7 @@ from konfai.data.patching import (
     DatasetManager,
     DatasetPatch,
     Gaussian,
+    GaussianFloat16,
     Mean,
     ModelPatch,
     StreamingAccumulator,
@@ -41,6 +42,7 @@ from konfai.data.patching import (
     blend_axes,
     blend_overlap,
 )
+from konfai.data.patching.blend import outer_product
 from konfai.utils.dataset import Dataset
 from konfai.utils.errors import ConfigError, PatchError
 from konfai.utils.utils import best_sweep_axis, get_patch_slices_from_shape, resolve_overlap
@@ -110,6 +112,14 @@ def test_assemble_with_missing_first_patch_does_not_crash():
     out = acc.assemble()  # must not raise
     assert out.shape == full.shape
     assert torch.equal(out[:, :, 2:4, :], full[:, :, 2:4, :])
+
+
+def _combine(combine_cls, patch_size, overlap):
+    if combine_cls is None:
+        return None
+    combine = combine_cls()
+    combine.set_patch_config(patch_size, overlap)
+    return combine
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA for the GPU-accumulation path")
@@ -233,7 +243,7 @@ def test_path_combine_window_is_bounded_and_unit_at_center(combine_cls):
     """Blending windows weight each voxel in [0, 1] and reach 1 at the patch centre."""
     combine = combine_cls()
     combine.set_patch_config([6, 6], 2)
-    window = combine.data
+    window = outer_product(combine.windows_1d)
     assert window.shape == (6, 6)
     assert float(window.min()) >= 0.0
     assert float(window.max()) <= 1.0 + 1e-6
@@ -247,17 +257,7 @@ def test_cosinus_tapers_more_than_mean_in_overlap():
     cosinus = Cosinus()
     cosinus.set_patch_config([6, 6], 2)
     # The very first row/col sits in the overlap border where cosine tapers to ~0.
-    assert float(cosinus.data[0, 0]) < float(mean.data[0, 0])
-
-
-def test_path_combine_call_applies_window_and_caches_device():
-    combine = Mean()
-    combine.set_patch_config([6, 6], 2)
-    tensor = torch.ones(1, 1, 6, 6)
-    weighted = combine(tensor)
-    assert torch.allclose(weighted[0, 0], combine.data)
-    # The window is cached per (device, dtype) on first use and matches the tensor dtype.
-    assert (tensor.device, tensor.dtype) in combine._data_per_device
+    assert float(cosinus.windows_1d[0][0]) < float(mean.windows_1d[0][0])
 
 
 def test_path_combine_overlap_zero_uses_uniform_weights() -> None:
@@ -265,22 +265,15 @@ def test_path_combine_overlap_zero_uses_uniform_weights() -> None:
     for combine_cls in (Mean, Cosinus):
         combine = combine_cls()
         combine.set_patch_config([8, 8, 8], 0)  # must not raise
-        assert combine.data.shape == (8, 8, 8)
-        assert torch.equal(combine.data, torch.ones(8, 8, 8))
-
-
-def test_path_combine_overlap_zero_leaves_tensor_unchanged() -> None:
-    combine = Mean()
-    combine.set_patch_config([4, 4], 0)
-    tensor = torch.arange(16, dtype=torch.float32).reshape(1, 1, 4, 4)
-    assert torch.equal(combine(tensor), tensor)
+        assert torch.equal(outer_product(combine.windows_1d), torch.ones(8, 8, 8))
 
 
 def test_gaussian_window_favours_centre_and_reassembles_to_a_weighted_average():
     gaussian = Gaussian()
     gaussian.set_patch_config([8, 8], 2)
     # A Gaussian importance map: centre weight far exceeds the border, but the edge stays > 0.
-    assert float(gaussian.data[4, 4]) > float(gaussian.data[0, 0]) > 0
+    window = outer_product(gaussian.windows_1d)
+    assert float(window[4, 4]) > float(window[0, 0]) > 0
     # A single patch must still reassemble to its raw values (assemble divides by the accumulated weight).
     accumulator = Accumulator([(slice(0, 8), slice(0, 8))], patch_size=[8, 8], patch_combine=gaussian, batch=True)
     accumulator.add_layer(0, torch.full((1, 1, 8, 8), 3.0))
@@ -351,6 +344,29 @@ def test_blended_reassembly_preserves_patch_dtype() -> None:
 
     assert out.dtype == torch.float16
     torch.testing.assert_close(out[0], torch.ones(5, 14, 14, dtype=torch.float16), rtol=0, atol=1e-2)
+
+
+@pytest.mark.parametrize("placement", ["pad", "end"])
+@pytest.mark.parametrize("combine_cls", [Mean, Cosinus, Gaussian])
+def test_a_reassembled_output_carries_the_gradient_to_every_patch(combine_cls, placement) -> None:
+    """A network trained through a ``ModelPatch`` reads its loss on the reassembled output: the values are the
+    ones blended without a gradient, and the shares the patches receive back sum to one at every pixel."""
+    shape, patch, overlap = [10, 12], [6, 6], 2
+    slices = get_patch_slices_from_shape(patch, shape, overlap)
+    combine = combine_cls()
+    combine.set_patch_config(patch, overlap)
+    accumulators = [Accumulator(slices, patch, combine, batch=False, placement=placement) for _ in range(2)]
+    patches = _padded_patches(torch.rand(2, *shape), slices, patch)
+    for index, layer in enumerate(patches):
+        accumulators[0].add_layer(index, layer.clone())
+        accumulators[1].add_layer(index, layer.requires_grad_())
+
+    result = accumulators[1].assemble()
+    result.sum().backward()
+
+    torch.testing.assert_close(result.detach(), accumulators[0].assemble())
+    received = sum(float(cast(torch.Tensor, layer.grad).sum()) for layer in patches)
+    assert received == pytest.approx(2 * math.prod(shape), rel=1e-3)
 
 
 def test_gaussian_blend_in_fp16_has_no_nan_at_single_coverage_corners() -> None:
@@ -428,7 +444,7 @@ def _padded_patches(full: torch.Tensor, patch_slices, patch_size: list[int]) -> 
     return patches
 
 
-@pytest.mark.parametrize("combine_cls", [None, Mean, Cosinus, Gaussian])
+@pytest.mark.parametrize("combine_cls", [None, Mean, Cosinus, Gaussian, GaussianFloat16])
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
 @pytest.mark.parametrize(
     ("shape", "patch_size", "overlap"),
@@ -437,23 +453,23 @@ def _padded_patches(full: torch.Tensor, patch_slices, patch_size: list[int]) -> 
         ((1, 7, 8), [3, 8], 1),
         ((3, 16, 8, 8), [4, 8, 8], 0),
         ((1, 5, 6, 7), [5, 6, 7], 0),
+        ((2, 75, 14), [40, 14], 12),  # several slabs a release, of several rows
+        ((1, 75, 31), [40, 31], 30),  # more rows kept than released
     ],
 )
-def test_streaming_accumulator_slabs_match_assemble(combine_cls, dtype, shape, patch_size, overlap):
+def test_streaming_accumulator_slabs_match_assemble(combine_cls, dtype, shape, patch_size, overlap, monkeypatch):
+    monkeypatch.setattr("konfai.data.patching.accumulate.SLAB_VALUES", 112)
     torch.manual_seed(0)
     full = torch.randn(shape, dtype=dtype)
     patch_slices = get_patch_slices_from_shape(patch_size, list(shape[1:]), overlap)
     patches = _padded_patches(full, patch_slices, patch_size)
 
-    def _combine():
-        if combine_cls is None:
-            return None
-        combine = combine_cls()
-        combine.set_patch_config(patch_size, overlap)
-        return combine
-
-    reference = Accumulator(patch_slices, patch_size, patch_combine=_combine(), batch=False)
-    streaming = StreamingAccumulator(patch_slices, patch_size, patch_combine=_combine(), batch=False)
+    reference = Accumulator(
+        patch_slices, patch_size, patch_combine=_combine(combine_cls, patch_size, overlap), batch=False
+    )
+    streaming = StreamingAccumulator(
+        patch_slices, patch_size, patch_combine=_combine(combine_cls, patch_size, overlap), batch=False
+    )
     slabs = []
     for index, patch in enumerate(patches):
         reference.add_layer(index, patch.clone())
@@ -530,7 +546,7 @@ def test_blend_weight_factorises_into_one_vector_per_axis(combine_cls):
     naive = torch.zeros(shape)
     for patch_slice in accumulator.patch_slices:
         dest = tuple(slice(s.start, min(s.stop, shape[d])) for d, s in enumerate(patch_slice))
-        naive[dest] += combine.data[tuple(slice(0, d.stop - d.start) for d in dest)]
+        naive[dest] += outer_product(combine.windows_1d)[tuple(slice(0, d.stop - d.start) for d in dest)]
 
     _, totals = accumulator._weight_geometry()
     assert [total.shape for total in totals] == [torch.Size([extent]) for extent in shape]
@@ -565,8 +581,8 @@ def test_blend_recovers_the_source_in_low_precision(combine_cls):
 )
 def test_an_axis_the_grid_does_not_tile_carries_no_share(combine_cls, patch, weighted_axes):
     """One grid position on an axis makes the patch the whole of the blend weight there, so its share
-    is exactly one and the blend skips it: same values, one pass over the patch fewer. A grid that
-    tiles a single voxel at a time, or nothing at all, leaves nothing to weight and no staging buffer.
+    is exactly one and the blend skips it: same values, one factor fewer. A grid that tiles a single
+    pixel at a time, or nothing at all, leaves nothing to weight.
     """
     shape, overlap = [10, 12, 14], 2
     full = torch.rand(2, *shape)
@@ -585,7 +601,7 @@ def test_an_axis_the_grid_does_not_tile_carries_no_share(combine_cls, patch, wei
     probe = torch.zeros(2, *[min(size, extent) for size, extent in zip(patch, shape, strict=True)])
     weighted = [dim for dim in range(3) if accumulator._share(dim, 0, probe) is not None]
     assert weighted == weighted_axes
-    assert (accumulator._weighted is not None) == bool(weighted_axes)
+    assert (accumulator._weight(probe, slices[0]) is not None) == bool(weighted_axes)
     torch.testing.assert_close(accumulator.assemble(), full, rtol=0, atol=1e-6)
 
 
@@ -752,16 +768,6 @@ def test_trim_kept_boxes_are_cached_per_axis_position_not_per_patch(placement, l
             assert kept.start <= voxel - nearest < kept.stop, (dim, voxel, nearest, kept)
     assert len(accumulator._kept) == sum(len(axis_starts) for axis_starts in starts) < len(slices)
     assert [list(positions) for positions in accumulator._positions()] == starts
-
-
-def test_trim_keeps_the_patch_whole_when_there_is_nothing_to_trim():
-    """An overlap at least as wide as the patch leaves no central band; keep the patch instead.
-
-    Trimming both sides would give an empty window, and a patch that keeps nothing has no box to
-    write: the box derivation would fail on an empty ``nonzero()``.
-    """
-    for size, overlap in ((4, 4), (3, 4), (1, 2), (2, 3)):
-        assert torch.equal(Trim()._window_1d(size, overlap), torch.ones(size)), (size, overlap)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.int16, torch.uint8, torch.uint16, torch.uint32])
@@ -1264,6 +1270,30 @@ def test_the_default_pads_after_the_volume():
 
 
 @pytest.mark.parametrize("placement", ["pad", "end", "spread"])
+@pytest.mark.parametrize(("shape", "window"), [([5, 6, 7], [8, 12]), ([5, 8, 17], [8, 20]), ([5, 13, 3], [16, 12])])
+def test_a_free_axis_is_padded_as_a_patch_of_min_size_pads_it(placement, shape, window):
+    """The slice is read whole and never smaller than ``min_size``, both rounded to the network's multiple: what a
+    patch of that window reads, stack of neighbors and padding included."""
+    volume = torch.randn(1, *shape)
+    free = DatasetPatch([1, 0, 0], pad_value=-2, extend_slice=2, placement=placement, min_size=[1, 8, 10])
+    free.free_axis_multiple = [4, 4]
+    fixed = DatasetPatch([1, *window], pad_value=-2, extend_slice=2, placement=placement)
+    for patch in (free, fixed):
+        patch.load(shape)
+    assert free.get_size() == fixed.get_size() == shape[0]
+    for index in range(shape[0]):
+        assert torch.equal(free.get_data(volume, index, 0, True), fixed.get_data(volume, index, 0, True))
+
+
+@pytest.mark.parametrize(
+    ("patch_size", "min_size"), [([1, 0, 0], [288, 288]), ([1, 96, 0], [1, 288, 288]), ([], [8, 8])]
+)
+def test_a_min_size_that_fits_no_free_axis_is_refused(patch_size, min_size):
+    with pytest.raises(ConfigError, match="min_size"):
+        DatasetPatch(patch_size, min_size=min_size)
+
+
+@pytest.mark.parametrize("placement", ["pad", "end", "spread"])
 @pytest.mark.parametrize("combine_cls", [None, Trim, Mean, Cosinus, Gaussian])
 def test_each_placement_streams_as_it_assembles_whole(placement, combine_cls):
     """Whatever the placement, the patches read off a volume reassemble it, whole and slab by slab alike."""
@@ -1273,16 +1303,11 @@ def test_each_placement_streams_as_it_assembles_whole(placement, combine_cls):
     patch = DatasetPatch(patch_size=size, overlap=overlap, placement=placement)
     patch.load(shape)
 
-    def _combine():
-        if combine_cls is None:
-            return None
-        combine = combine_cls()
-        combine.set_patch_config(size, overlap)
-        return combine
-
     slices = patch.get_patch_slices()
-    whole = Accumulator(slices, size, _combine(), batch=False, placement=placement)
-    streaming = StreamingAccumulator(slices, size, _combine(), batch=False, placement=placement)
+    whole = Accumulator(slices, size, _combine(combine_cls, size, overlap), batch=False, placement=placement)
+    streaming = StreamingAccumulator(
+        slices, size, _combine(combine_cls, size, overlap), batch=False, placement=placement
+    )
     slabs = []
     for index in range(patch.get_size()):
         data = patch.get_data(volume, index, 0, True)
@@ -1314,15 +1339,26 @@ def test_a_short_axis_is_padded_on_both_sides_with_its_edge():
     assert torch.equal(accumulator.assemble(), volume)
 
 
-@pytest.mark.parametrize("shape, overlap", [([21, 17, 6], 0.25), ([16, 30, 11], 0.25), ([16, 30, 11], 0.0)])
-def test_a_gaussian_blends_as_a_sliding_window_inference(shape, overlap):
+@pytest.mark.parametrize(
+    "size, shape, overlap, sweep",
+    [
+        ([8, 8, 8], [21, 17, 6], 0.25, 0),
+        ([8, 8, 8], [16, 30, 11], 0.25, 0),
+        ([8, 8, 8], [16, 30, 11], 0.0, 0),
+        ([8, 6, 4], [19, 17, 11], [0.75, 0.25, 0.5], 1),  # another overlap and another sweep axis
+        ([8, 8], [21, 17], [0.0, 0.75], 1),  # 2-D
+        ([8, 8], [5, 30], 0.5, 0),  # one row of patches, longer than the case
+        ([8, 8], [5, 6], 0.5, 0),  # one patch, longer than the case on both axes
+    ],
+)
+def test_a_gaussian_blends_as_a_sliding_window_inference(size, shape, overlap, sweep):
     """Under ``placement: end``, ``Gaussian`` reassembles the patches as a sliding-window inference does: each patch
     weighted by the importance map clamped at 1e-3, divided by the sum of the maps covering the voxel, an axis shorter
     than the window padded on both sides and cropped back. At ``overlap: 0`` too: the last window, moved back, overlaps
     its neighbour, and the map weighs that band as any other."""
     torch.manual_seed(0)
-    size = [8, 8, 8]
-    starts = [_end_starts(extent, p, overlap) for extent, p in zip(shape, size, strict=True)]
+    overlaps = overlap if isinstance(overlap, list) else [overlap] * len(size)
+    starts = [_end_starts(*axis) for axis in zip(shape, size, overlaps, strict=True)]
     outputs = {start: torch.randn(2, *size) for start in itertools.product(*starts)}
 
     padded = [max(extent, p) for extent, p in zip(shape, size, strict=True)]
@@ -1335,10 +1371,10 @@ def test_a_gaussian_blends_as_a_sliding_window_inference(shape, overlap):
     crop = tuple(slice((p - e) // 2, (p - e) // 2 + e) for p, e in zip(padded, shape, strict=True))
     reference = (total / weight)[(slice(None), *crop)]
 
-    slices = get_patch_slices_from_shape(size, shape, overlap, placement="end")
+    slices = get_patch_slices_from_shape(size, shape, overlap, sweep_axis=sweep, placement="end")
     gaussian = Gaussian()
     gaussian.set_patch_config(size, blend_overlap(overlap, size))
-    accumulator = Accumulator(slices, size, gaussian, batch=False, placement="end")
+    accumulator = Accumulator(slices, size, gaussian, batch=False, sweep_axis=sweep, placement="end")
     for index, patch_slice in enumerate(slices):
         accumulator.add_layer(index, outputs[tuple(s.start for s in patch_slice)].clone())
     torch.testing.assert_close(accumulator.assemble(), reference, rtol=1e-5, atol=1e-5)
@@ -1432,6 +1468,45 @@ def test_an_apps_own_fold_keeps_what_it_returns_and_writes_what_it_leaves() -> N
     rows += [slab for _, slab in streamed.finalize()]
     assert torch.equal(whole.assemble(), value[None])
     assert torch.equal(torch.cat(rows, dim=1), value[None])
+
+
+@pytest.mark.parametrize("models", [1, 2])
+def test_most_confident_keeps_the_class_of_the_surest_patch_of_each_model(models: int) -> None:
+    # IMPACT-Seg's fusion: a patch is its highest class and that class's probability on 8 bits, a model at a time;
+    # a voxel keeps the class of the highest probability, the later patch's at a tie.
+    from konfai.data.patching import MostConfident
+    from konfai.data.patching.accumulate import Accumulator, StreamingAccumulator
+    from konfai.utils.utils import get_patch_slices_from_shape
+
+    shape, patch, ignored = [9, 12, 7], [4, 6, 5], [0, 3]
+    grid = get_patch_slices_from_shape(patch, shape, [2, 3, 2], placement="spread")
+    generator = torch.Generator().manual_seed(0)
+    patches = [torch.rand(models, 5, *patch, generator=generator).softmax(1) for _ in grid]
+    label = torch.zeros(models, *shape, dtype=torch.uint8)
+    surest = torch.zeros(models, *shape, dtype=torch.uint8)
+    for piece, cut in zip(patches, grid, strict=True):
+        kept = piece.clone()
+        kept[:, ignored] = 0
+        confidence, labels = torch.max(kept, dim=1)
+        confidence, where = torch.round(confidence * 255.0).to(torch.uint8), (slice(None), *cut)
+        label[where] = torch.where(confidence >= surest[where], labels.to(torch.uint8), label[where])
+        surest[where] = torch.maximum(surest[where], confidence)
+    assert not set(label.unique().tolist()) & set(ignored) and len(surest.unique()) < surest.numel() // 8  # ties
+
+    combine = MostConfident(ignore_classes=ignored)
+    combine.models = models
+    whole = Accumulator(grid, patch, combine, batch=False)
+    streamed = StreamingAccumulator(grid, patch, combine, batch=False)
+    rows = []
+    for index, piece in enumerate(patches):
+        entered = combine.enter(piece.flatten(0, 1))
+        whole.add_layer(index, entered)
+        rows += [slab for _, slab in streamed.add_layer(index, entered)]
+    rows += [slab for _, slab in streamed.finalize()]
+    assert torch.equal(whole.assemble(), label)
+    assert torch.equal(torch.cat(rows, dim=1), label)
+    with pytest.raises(ConfigError, match="8 bits"):
+        combine.enter(torch.rand(models * 257, 2, 2, 2))
 
 
 def test_a_narrow_gaussian_blends_a_constant_back_to_itself() -> None:

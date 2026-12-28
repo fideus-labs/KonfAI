@@ -27,6 +27,7 @@ import pytest
 import torch
 from konfai.data.geometry import Grid, bound_of
 from konfai.data.sampling import gather, source_index, source_window
+from oracle_support import affine_map, euler_map, placed_image
 
 sitk = pytest.importorskip("SimpleITK")
 
@@ -41,15 +42,7 @@ def _phantom(size=SIZE) -> np.ndarray:
 
 
 def _image(oblique: bool = True, size=SIZE) -> "sitk.Image":
-    image = sitk.GetImageFromArray(_phantom(size))
-    image.SetSpacing((0.8, 1.2, 1.5))
-    image.SetOrigin((10.0, -5.0, 2.0))
-    if oblique:
-        a, b = np.deg2rad(20.0), np.deg2rad(15.0)
-        rz = np.array([[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]])
-        ry = np.array([[np.cos(b), 0.0, np.sin(b)], [0.0, 1.0, 0.0], [-np.sin(b), 0.0, np.cos(b)]])
-        image.SetDirection(tuple((rz @ ry).ravel()))
-    return image
+    return placed_image(_phantom(size), oblique)
 
 
 def _grid(image: "sitk.Image") -> Grid:
@@ -60,22 +53,6 @@ def _grid(image: "sitk.Image") -> Grid:
         np.asarray(image.GetSpacing(), dtype=np.float64),
         np.asarray(image.GetDirection(), dtype=np.float64).reshape(rank, rank),
     )
-
-
-def _euler(image):
-    transform = sitk.Euler3DTransform()
-    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
-    transform.SetRotation(0.11, -0.2, 0.31)
-    transform.SetTranslation((3.0, -2.0, 1.0))
-    return transform
-
-
-def _affine(image):
-    transform = sitk.AffineTransform(3)
-    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
-    transform.SetMatrix(np.array([[1.1, 0.05, 0.0], [0.0, 0.9, 0.07], [0.02, 0.0, 1.2]]).ravel())
-    transform.SetTranslation((4.0, -3.0, 2.0))
-    return transform
 
 
 def _bspline(image, mesh: int = 5, amplitude: float = 7.0):
@@ -93,11 +70,11 @@ def _field(image):
 
 def _transforms(image) -> list[tuple[str, "sitk.Transform"]]:
     return [
-        ("euler", _euler(image)),
-        ("affine", _affine(image)),
+        ("euler", euler_map(image)),
+        ("affine", affine_map(image)),
         ("bspline", _bspline(image)),
         ("field", _field(image)),
-        ("composite", sitk.CompositeTransform([_affine(image), _bspline(image)])),
+        ("composite", sitk.CompositeTransform([affine_map(image), _bspline(image)])),
     ]
 
 
@@ -150,7 +127,7 @@ def test_the_host_resampler_and_the_walk_agree_on_an_integer_payload():
     integer.CopyInformation(image)
     grid = _grid(integer)
     payload = torch.from_numpy(counts).unsqueeze(0)
-    for label, transform in (("euler", _euler(integer)), ("affine", _affine(integer))):
+    for label, transform in (("euler", euler_map(integer)), ("affine", affine_map(integer))):
         stages = decode_transform_stages(transform)  # a rotation: no separable form, so the host path serves it
         target = grid.sub_grid((slice(4, 11), slice(0, SIZE[1]), slice(0, SIZE[2])))
         window = source_window(target, grid, bound_of(stages, 3))
@@ -217,7 +194,7 @@ def test_a_slab_left_at_the_volume_origin_is_loudly_wrong():
     # the same part of the source for every slab, and the output still looks like an image. If this
     # test ever passes quietly, sub_grid stopped placing regions.
     image = _image()
-    transform = _euler(image)
+    transform = euler_map(image)
     grid = _grid(image)
     stages = decode_transform_stages(transform)
     reference = _konfai_region(image, transform, (slice(0, SIZE[0]), slice(0, SIZE[1]), slice(0, SIZE[2])), device)
@@ -255,7 +232,7 @@ def test_nearest_is_byte_identical_on_a_label_map():
     image = sitk.GetImageFromArray(labels)
     image.SetSpacing((0.8, 1.2, 1.5))
     image.SetOrigin((10.0, -5.0, 2.0))
-    transform = _euler(image)
+    transform = euler_map(image)
     want = _resample_whole(image, transform, interpolator=sitk.sitkNearestNeighbor)
     got = _konfai_region(
         image, transform, (slice(0, SIZE[0]), slice(0, SIZE[1]), slice(0, SIZE[2])), device, mode="nearest"
@@ -293,52 +270,41 @@ class TestSourceWindow:
                 )
 
 
-def test_an_outside_fill_does_not_depend_on_whether_the_region_holds_an_inside_sample() -> None:
-    """An int64 fill above 2**24 lands exact whether the region falls wholly outside or only in part:
-    no route fills through float32."""
+@pytest.mark.parametrize(
+    ("dtype", "fill", "expected"),
+    [(torch.int64, 16_777_217.0, 16_777_217), (torch.float16, 1e6, float("inf"))],
+    ids=["int64 above 2**24", "float16 past its range"],
+)
+def test_an_outside_fill_does_not_depend_on_whether_the_region_holds_an_inside_sample(
+    dtype: torch.dtype, fill: float, expected: float
+) -> None:
+    """An int64 fill above 2**24 lands exact whether the region falls wholly outside or only in part: no route fills
+    through float32. A float16 payload takes a fill of 1e6 as ITK's cast does, inf: no route raises the overflow
+    error torch's masked_fill would."""
     from konfai.data.sampling import gather_separable
 
-    source, fill = torch.tensor([[[5, 6], [7, 8]]], dtype=torch.int64), 16_777_217.0
+    source = torch.tensor([[[5, 6], [7, 8]]], dtype=dtype)
     outside = torch.full((2, 2, 2), 100.0, dtype=torch.float64)
     mixed = outside.clone()
     mixed[0, 0] = 0.0
     for mode, itk_blend in (("nearest", False), ("linear", False), ("linear", True), ("cubic", False)):
-        assert gather(source, outside, [0, 0], [2, 2], mode, fill, itk_blend).eq(16_777_217).all()
-        assert gather(source, mixed, [0, 0], [2, 2], mode, fill, itk_blend)[0, 1, 1] == 16_777_217
+        assert gather(source, outside, [0, 0], [2, 2], mode, fill, itk_blend).eq(expected).all()
+        assert gather(source, mixed, [0, 0], [2, 2], mode, fill, itk_blend)[0, 1, 1] == expected
     for mode in ("nearest", "linear", "cubic"):
         far = [torch.tensor([100.0, 101.0])] * 2
-        assert gather_separable(source, far, [0, 0], [2, 2], mode, fill).eq(16_777_217).all()
+        assert gather_separable(source, far, [0, 0], [2, 2], mode, fill).eq(expected).all()
         near = [torch.tensor([0.0, 101.0])] * 2
-        assert gather_separable(source, near, [0, 0], [2, 2], mode, fill)[0, 1, 1] == 16_777_217
-
-
-def test_a_fill_past_float16_s_range_is_inf_on_every_route() -> None:
-    """A float16 payload takes a fill of 1e6 as ITK's cast does, inf, whether the region falls wholly outside or
-    only in part: no route raises the overflow error torch's masked_fill would."""
-    from konfai.data.sampling import gather_separable
-
-    source, fill = torch.tensor([[[5, 6], [7, 8]]], dtype=torch.float16), 1e6
-    outside = torch.full((2, 2, 2), 100.0, dtype=torch.float64)
-    mixed = outside.clone()
-    mixed[0, 0] = 0.0
-    for mode, itk_blend in (("nearest", False), ("linear", False), ("linear", True), ("cubic", False)):
-        assert gather(source, outside, [0, 0], [2, 2], mode, fill, itk_blend).isinf().all()
-        assert gather(source, mixed, [0, 0], [2, 2], mode, fill, itk_blend)[0, 1, 1].isinf()
-    for mode in ("nearest", "linear", "cubic"):
-        far = [torch.tensor([100.0, 101.0])] * 2
-        assert gather_separable(source, far, [0, 0], [2, 2], mode, fill).isinf().all()
-        near = [torch.tensor([0.0, 101.0])] * 2
-        assert gather_separable(source, near, [0, 0], [2, 2], mode, fill)[0, 1, 1].isinf()
+        assert gather_separable(source, near, [0, 0], [2, 2], mode, fill)[0, 1, 1] == expected
 
 
 def test_a_spline_reach_covers_a_point_the_evaluator_reads_just_below_the_valid_end() -> None:
-    """A point one ulp past the valid end (3 on five nodes) is evaluated just below it, from node 1 on:
-    the reach must count that node's value."""
+    """A point one ulp past the valid end (3 on five nodes) is evaluated just below it, not as the identity:
+    the reach must count the values it reads."""
     from konfai.data.geometry import DisplacementStage, WorldBox
     from konfai.data.sampling import _displacement_at, _spline_reach
 
     values = np.zeros((2, 5, 5))
-    values[0, :, 1] = 1e50  # the one value the point reads, with a weight of ~1e-47
+    values[0, :, 2] = 1e4  # the one value the point reads, with a weight of 1/6
     stage = DisplacementStage(Grid.identity([5, 5]), values, 3)
     point = np.array([np.nextafter(3.0, 4.0), 2.0])
     landing = point + _displacement_at(stage, torch.tensor([point]), torch.device("cpu"))[0].numpy()

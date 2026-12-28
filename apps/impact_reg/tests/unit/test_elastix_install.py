@@ -51,14 +51,13 @@ def _machine(
                 archive.writestr("bin/elastix", b"new")
                 archive.writestr("lib/libANNlib.so", b"new")
 
-    monkeypatch.setattr(elastix_install, "download_file", fake_download)
     monkeypatch.setattr(elastix_install, "detect_nvidia_driver", lambda: (driver is not None, driver))
     monkeypatch.setattr(elastix_install.platform, "system", lambda: system)
     monkeypatch.setattr(elastix_install.platform, "machine", lambda: machine)
     monkeypatch.setattr(torch.version, "cuda", cuda)
     monkeypatch.setattr(torch, "__version__", torch_version)
     monkeypatch.setattr(elastix_install, "try_elastix", lambda path: None)
-    monkeypatch.setattr(elastix_install, "ASSET_SHA256", {})
+    monkeypatch.setattr(elastix_install, "_fetch", lambda url, archive, sha256: fake_download(url, archive))
     return fetched
 
 
@@ -142,15 +141,18 @@ def test_an_install_that_cannot_run_never_replaces_the_one_in_place(
     assert [path.name for path in tmp_path.iterdir()] == ["elastix-impact"]
 
 
-def test_an_asset_that_is_not_the_released_one_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_archive_that_is_not_the_expected_one_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # The 1.0.0 assets were re-uploaded in place once and nothing checked what was downloaded before running it.
-    _machine(monkeypatch)
-    monkeypatch.setattr(elastix_install, "ASSET_SHA256", {"elastix-impact-linux-x86_64-cpu.zip": "0" * 64})
+    monkeypatch.setattr(elastix_install, "download_file", lambda url, archive: archive.write_bytes(b"other"))
 
     with pytest.raises(RuntimeError, match="does not match the sha256"):
-        elastix_install.install_elastix_impact(tmp_path / "elastix-impact", force_cuda=False, force_cpu=False)
+        elastix_install._fetch("https://github.com/asset.zip", tmp_path / "asset.zip", "0" * 64)
 
-    assert not (tmp_path / "elastix-impact").exists()
+
+def test_every_archive_the_installer_fetches_has_its_sha256() -> None:
+    assert set(elastix_install.ELX_ASSET_TEMPLATE.values()) == set(elastix_install.ASSET_SHA256)
+    flavors = {(system, flavor) for system, _, flavor in elastix_install.ELX_ASSET_TEMPLATE}
+    assert flavors == set(elastix_install.LIBTORCH_SHA256)
 
 
 def test_an_offline_download_says_how_to_install_elsewhere(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

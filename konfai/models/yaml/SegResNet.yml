@@ -40,6 +40,8 @@ parameters:
   # Non-trainable interpolation mode for the decoder upsampling: use "trilinear"
   # for dim 3 and "bilinear" for dim 2 (MONAI's UpSample NONTRAINABLE default).
   upsample_mode: trilinear
+  # Probability of dropping a whole channel after the first convolution while training (MONAI's dropout_prob).
+  dropout: 0.0
 
 network:
   in_channels: ${in_channels}
@@ -59,6 +61,13 @@ modules:
       stride: 1
       padding: 1
       bias: false
+  - name: Dropout
+    type: ChannelDropout
+    in_branch: [m]
+    out_branch: [m]
+    args:
+      dim: ${dim}
+      p: ${dropout}
 
   # ----- Encoder ----------------------------------------------------------
   # Stage 0 (width 8, 1 residual block, no downsampling). Output -> skip0.

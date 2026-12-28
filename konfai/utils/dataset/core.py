@@ -25,16 +25,10 @@ import os
 from collections import Counter
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 import numpy as np
 import ruamel.yaml
-
-try:
-    import SimpleITK as sitk
-except ImportError:
-    sitk = None  # type: ignore[assignment]
-from typing import TYPE_CHECKING
 
 from konfai.utils import uri
 from konfai.utils.budget import host_limit_lifted, host_limited, rebase_host_limit
@@ -54,9 +48,9 @@ from konfai.utils.dataset.dicom_file import DicomFile
 from konfai.utils.dataset.h5 import H5File
 from konfai.utils.dataset.itk_transform_file import ItkTransformFile
 from konfai.utils.dataset.ome_zarr_file import OmeZarrFile
-from konfai.utils.dataset.sitk_file import SitkFile
+from konfai.utils.dataset.sitk_file import SitkFile, _require_sitk
 from konfai.utils.dataset.staging import _recover_orphaned_backup, is_staging_entry
-from konfai.utils.dataset.statistics import _block_rows, _lerp_like_numpy, _order_statistics, data_statistics
+from konfai.utils.dataset.statistics import _block_rows, data_quantiles, data_statistics
 from konfai.utils.errors import CaseReadError, DatasetManagerError, KonfAIError
 from konfai.utils.utils import (
     STORE_FORMS,
@@ -71,6 +65,8 @@ from konfai.utils.utils import (
 )
 
 if TYPE_CHECKING:
+    import SimpleITK as sitk
+
     from konfai.utils.dataset.stream import DataStream
 
 _T = TypeVar("_T")
@@ -249,7 +245,7 @@ class Dataset:
     OmeZarrFile = OmeZarrFile
     DicomFile = DicomFile
     ItkTransformFile = ItkTransformFile
-    File = _File
+    File = staticmethod(_File)
 
     #: The cases a manifest root names (``None`` for a directory root): their entries are known up front, so
     #: nothing walks or probes a path for them. A class default: a test builds a dataset without ``__init__``.
@@ -261,6 +257,8 @@ class Dataset:
         file_format: str,
         scale_factors: list[int] | str | None = None,
         downsample_method: str | None = None,
+        *,
+        detect: bool = True,
     ) -> None:
         base_format, self.level = split_format_level(file_format)
         normalized_format = base_format.lower().removeprefix(".")
@@ -279,10 +277,11 @@ class Dataset:
             self.filename, self.is_directory = uri.normalize(filename), True
         self.file_format = file_format
         # A store backend (OME-Zarr / Zarr / DICOM) is detected from disk; the token then only carries
-        # the write format and the OME-Zarr pyramid level (``@N``).
+        # the write format and the OME-Zarr pyramid level (``@N``). ``detect=False`` keeps the token: the caller
+        # knows its entry's format, and a case folder may hold a store beside a file.
         detected = (
             Dataset._detect_directory_store_format(self.filename)
-            if self.is_directory and self.manifest is None
+            if detect and self.is_directory and self.manifest is None
             else None
         )
         if detected is not None:
@@ -296,7 +295,7 @@ class Dataset:
         self.scale_factors = scale_factors or None
         self.downsample_method = downsample_method
         self._names_cache: dict[str, list[str]] = {}
-        self._infos_cache: dict[tuple[str, str], tuple[list[int], Attribute]] = {}
+        self._infos_cache: dict[tuple[str, str, int], tuple[list[int], Attribute]] = {}
         #: A root seen once is not re-probed, and a case resolved once keeps its path until a write
         #: drops the caches (one round-trip each on a remote root).
         self._root_seen = False
@@ -325,7 +324,7 @@ class Dataset:
                 "Point the Write (or the output dataset) at a directory root.",
             )
 
-    def _file(self, filename: str, read: bool) -> _File:
+    def _file(self, filename: str, read: bool) -> _AbstractFile:
         """One entry's backing file, opened as this dataset's root is."""
         return self.File(filename, read, self.file_format, self.level)
 
@@ -359,17 +358,11 @@ class Dataset:
         if not uri.is_dir(root):
             return None
         if uri.is_uri(root):
-            # A remote store is told by its name, never probed as a path.
-            names = Dataset._first_case_entries(root)
-            return "omezarr" if any(is_store_name(name.name) for name in names) else None
+            # A remote store is told by its name in the first case directory, never probed as a path.
+            case = next((name for name in uri.list_names(root) if uri.is_dir(uri.join(root, name))), None)
+            names = [] if case is None else uri.list_names(uri.join(root, case))
+            return "omezarr" if any(is_store_name(name) for name in names) else None
         return _local_store_form(root)
-
-    @staticmethod
-    def _first_case_entries(root: str) -> list[Path]:
-        """What remote ``root``'s first case directory by name holds, empty when it has none."""
-        cases = (name for name in uri.list_names(root))
-        case = next((name for name in cases if uri.is_dir(uri.join(root, name))), None)
-        return [] if case is None else [Path(name) for name in uri.list_names(uri.join(root, case))]
 
     @property
     def store_root(self) -> str:
@@ -396,7 +389,7 @@ class Dataset:
         return self._backend.concurrent_write_safe
 
     def _forget_paths(self) -> None:
-        """Drop what this dataset memoised of its files: a write, before it starts and once it has published,
+        """Drop what this dataset memoized of its files: a write, before it starts and once it has published,
         may change which file an entry resolves to."""
         self._names_cache.clear()
         self._infos_cache.clear()
@@ -404,7 +397,7 @@ class Dataset:
         self._entry_paths.clear()
         self.case_facts.clear()
 
-    def _write_target(self, group: str, name: str) -> tuple[_File, str]:
+    def _write_target(self, group: str, name: str) -> tuple[_AbstractFile, str]:
         """The file a ``(group, name)`` write lands in and the entry name inside it, caches dropped.
 
         A directory dataset routes any sub-directory prefix of ``group`` into the file path (one file
@@ -415,25 +408,12 @@ class Dataset:
         self._forget_paths()
         if self.is_directory:
             os.makedirs(self.filename, exist_ok=True)
-            s_group = group.split("/")
-            if len(s_group) > 1:
-                name = f"{'/'.join(s_group[:-1])}/{name}"
-                group = s_group[-1]
-            return (
-                self.File(
-                    f"{self.filename}{name}",
-                    False,
-                    self.file_format,
-                    self.level,
-                    self.scale_factors,
-                    self.downsample_method,
-                ),
-                group,
-            )
-        return (
-            self.File(self.filename, False, self.file_format, self.level, self.scale_factors, self.downsample_method),
-            f"{group}/{name}",
-        )
+            *folders, entry = group.split("/")
+            path = f"{self.filename}{'/'.join([*folders, name])}"
+        else:
+            path, entry = self.filename, f"{group}/{name}"
+        file = self.File(path, False, self.file_format, self.level, self.scale_factors, self.downsample_method)
+        return file, entry
 
     def write(
         self,
@@ -443,7 +423,7 @@ class Dataset:
         attributes: Attribute | None = None,
     ) -> None:
         attributes = attributes if attributes is not None else Attribute()
-        if TRANSFORM_FILE_ATTRIBUTE in attributes and self.file_format.split("@")[0] != "itktransform":
+        if TRANSFORM_FILE_ATTRIBUTE in attributes and self.file_format != "itktransform":
             # Only a transform file holds it: another format takes the field it was sampled as.
             attributes = Attribute(attributes)
             drop_native_form(attributes)
@@ -508,7 +488,7 @@ class Dataset:
         is not probed again; an absent case stays a fresh question.
         """
         if self.manifest is not None:
-            return self._manifest_case(name) if name in self.manifest else None
+            return self._manifest_case(name) if name in self.manifest and not sub_directory else None
         memo_key = (sub_directory, name)
         memoised = self._case_paths.get(memo_key)
         if memoised is not None:
@@ -524,11 +504,12 @@ class Dataset:
         _recover_orphaned_backup(Path(on_disk))
         return path if os.path.exists(on_disk) else None
 
-    def _holds(self, sub_directory: str, group: str, name: str) -> bool:
-        """Whether the case file ``name`` under ``sub_directory`` holds ``group``."""
+    def _holds(self, groups: str, name: str) -> bool:
+        """Whether case ``name`` of a directory dataset holds ``groups``."""
         if self.manifest is not None:
-            return name in self.manifest and group in self.manifest[name]
-        path = self._case_path(sub_directory, name)
+            return name in self.manifest and groups in self.manifest[name]
+        folder, slash, group = groups.rpartition("/")
+        path = self._case_path(folder + slash, name)
         if path is None:
             return False
         with self._file(path, True) as file:
@@ -571,24 +552,21 @@ class Dataset:
             )
         self._root_seen = True
         if self.is_directory:
-            for sub_directory in self._get_sub_directories(groups):
-                path = self._case_path(sub_directory, name)
-                if path is not None:
-                    entry = groups.split("/")[-1]
-                    # A manifest's case has no directory: an unreadable entry is named by where it points.
-                    where = self._entry_paths.get(f"{path}{entry}", path) if self.manifest is not None else path
-                    with self._unreadable_named(where, groups, name), self._file(path, True) as file:
-                        file.case = name
-                        file.resolved_paths = self._entry_paths
-                        return action(file, "", entry)
+            folder, slash, entry = groups.rpartition("/")
+            path = self._case_path(folder + slash, name)
+            if path is not None:
+                # A manifest's case has no directory: an unreadable entry is named by where it points.
+                where = self._entry_paths.get(f"{path}{entry}", path) if self.manifest is not None else path
+                with self._unreadable_named(where, groups, name), self._file(path, True) as file:
+                    file.case = name
+                    file.resolved_paths = self._entry_paths
+                    return action(file, "", entry)
             raise DatasetManagerError(
                 f"The entry '{groups}/{name}' is not in '{self.filename}'.",
                 "Check the groups_src spelling and that the case carries every group it names.",
             )
         with self._unreadable_named(self.filename, groups, name), self._file(self.filename, True) as file:
-            # is_exist would take a wildcard group's '*' literally.
-            exists = name in file.get_names(groups) if "*" in groups else file.is_exist(groups, name)
-            if not exists:
+            if not file.is_exist(groups, name):
                 raise DatasetManagerError(
                     f"The entry '{groups}/{name}' is not in '{self.filename}'.",
                     "Check the groups_src spelling and that the case carries every group it names.",
@@ -642,16 +620,17 @@ class Dataset:
             self._resolve_entry(groups, name, lambda file, _group, entry: file.plan_region_reads(entry, windows))
 
     def iter_data_blocks(
-        self, groups: str, name: str, halo: int = 0, fold_bytes: int = 0
+        self, groups: str, name: str, halo: int = 0, fold_bytes: int = 0, rows: int | None = None
     ) -> Callable[[], Iterator[np.ndarray]]:
         """A factory of passes over one entry, block by block along the first spatial axis, each
         block about ``_STATISTICS_CHUNK_ELEMENTS`` elements: what the statistics fold and the
         quantile scan iterate. A store that cannot serve bounded region reads (GIPL) is read whole
         once, as each region read of it decodes it whole, and kept for every pass, which take it by
         the same blocks: a fold holds the volume as stored and one block of its own. With ``halo``,
-        each block carries ``halo`` voxels more on both sides of every spatial axis: its neighbours
+        each block carries ``halo`` pixels more on both sides of every spatial axis: its neighbors
         where the volume has them, its edge replicated past the volume's border. A caller holding ``fold_bytes`` an
-        element of the block it takes gets blocks that fit the budget with it."""
+        element of the block it takes gets blocks that fit the budget with it. Entries read side by side are handed the
+        ``rows`` of a block."""
         shape, _ = self.get_infos(groups, name)
         bounded = len(shape) >= 2 and self.bounded_region_reads(groups, name)
         resident: list[np.ndarray] = []
@@ -671,11 +650,13 @@ class Dataset:
         if fold_bytes and not bounded:
             _block_rows([], name, shape, halo, fold_bytes, 1)
         stored = read((slice(None),) * len(shape)).dtype.itemsize if fold_bytes and not bounded else None
-        rows = _block_rows([(self, groups)] if bounded else [], name, shape, halo, fold_bytes, *filter(None, [stored]))
+        step = rows or _block_rows(
+            [(self, groups)] if bounded else [], name, shape, halo, fold_bytes, *filter(None, [stored])
+        )
 
         def slabs() -> Iterator[np.ndarray]:
-            for start in range(0, int(shape[1]), rows):
-                stop = min(int(shape[1]), start + rows)
+            for start in range(0, int(shape[1]), step):
+                stop = min(int(shape[1]), start + step)
                 low, high = max(0, start - halo), min(int(shape[1]), stop + halo)
                 slices = (slice(None), slice(low, high), *(slice(None) for _ in shape[2:]))
                 block = read(slices)
@@ -686,21 +667,21 @@ class Dataset:
 
     def _scanned_element_bytes(self, groups: str, name: str, shape: list[int]) -> int:
         """What one element of a scanned block costs: the store's own element size, read off a
-        one-voxel region."""
+        one-pixel region."""
         probe = (slice(0, 1),) * len(shape)
         return max(1, int(self.read_data_slice(groups, name, probe)[0].dtype.itemsize))
 
     def read_data_quantile(self, groups: str, name: str, q: float, channels: list[int] | None = None) -> Any:
-        """``numpy.quantile(volume, q)`` (the default ``linear`` method, to the value) without
-        holding the volume: bounded passes over :meth:`iter_data_blocks`, of the ``channels`` given
-        (every one without)."""
-        blocks = self.iter_data_blocks(groups, name)
-        selected = blocks if channels is None else lambda: (block[channels] for block in blocks())
-        low, high, weight = _order_statistics(selected, float(q))
-        if not np.issubdtype(np.asarray(low).dtype, np.inexact):
-            # numpy.quantile promotes an integer input to float64 before it interpolates.
-            low, high = np.float64(low), np.float64(high)
-        return _lerp_like_numpy(low, high, weight) if weight else low
+        """:meth:`read_data_quantiles` of one."""
+        return self.read_data_quantiles(groups, name, [q], channels)[0]
+
+    def read_data_quantiles(
+        self, groups: str, name: str, qs: Sequence[float], channels: list[int] | None = None
+    ) -> list[Any]:
+        """``numpy.quantile(volume, q)`` (the default ``linear`` method, to the value) for each of ``qs``
+        without holding the volume: the same bounded passes over :meth:`iter_data_blocks` for all of them,
+        of the ``channels`` given (every one without)."""
+        return data_quantiles(self.iter_data_blocks(groups, name), qs, channels)
 
     def bounded_region_reads(self, groups: str, name: str) -> bool:
         """Whether a region read of this entry decodes only the region, or the whole volume (GIPL, a
@@ -724,15 +705,12 @@ class Dataset:
         return data_statistics(self.iter_data_blocks(groups, name)(), channels, keys)
 
     def read_transform(self, group: str, name: str) -> sitk.Transform:
-        if not self.exists_on_disk():
-            raise DatasetManagerError(
-                f"The dataset '{self.filename}' does not exist.",
-                "Check 'dataset_filenames' and the path it names.",
-            )
+        _require_sitk(f"{group}/{name}")
         data, attribute = self.read_data(group, name)
         return data_to_transform(data, attribute, name)
 
     def read_image(self, group: str, name: str) -> sitk.Image:
+        _require_sitk(f"{group}/{name}")
         data, attribute = self.read_data(group, name)
         return data_to_image(data, attribute)
 
@@ -763,34 +741,9 @@ class Dataset:
             return False
         if self.is_directory:
             # Not _resolve_entry: answers False instead of raising.
-            entry_group = group.split("/")[-1]
-            return any(
-                self._holds(sub_directory, entry_group, name) for sub_directory in self._get_sub_directories(group)
-            )
+            return self._holds(group, name)
         with self._file(self.filename, True) as file:
-            # Only the store's own listing expands a wildcard group.
-            return name in file.get_names(group) if "*" in group else file.is_exist(group, name)
-
-    def _get_sub_directories(self, groups: str, sub_directory: str = ""):
-        group = groups.split("/")[0]
-        sub_directories = []
-        if len(groups.split("/")) == 1:
-            sub_directories.append(sub_directory)
-        elif group == "*":
-            root = f"{self.filename}{sub_directory}"
-            for k in uri.list_names(root):
-                if uri.is_dir(f"{root}{k}"):
-                    sub_directories.extend(
-                        self._get_sub_directories(
-                            "/".join(groups.split("/")[1:]),
-                            f"{sub_directory}{k}/",
-                        )
-                    )
-        else:
-            sub_directory = f"{sub_directory}{group}/"
-            if uri.exists(f"{self.filename}{sub_directory}"):
-                sub_directories.extend(self._get_sub_directories("/".join(groups.split("/")[1:]), sub_directory))
-        return sub_directories
+            return file.is_exist(group, name)
 
     def _iter_names(self, groups: str) -> Generator[str, None, None]:
         """Every case of ``groups`` this root holds, one entry open at a time and in no order."""
@@ -801,26 +754,20 @@ class Dataset:
         if self.manifest is not None:
             yield from (name for name, entries in self.manifest.items() if groups in entries)
             return
-        group = groups.split("/")[-1]
+        folder, slash, group = groups.rpartition("/")
+        root = f"{self.filename}{folder}{slash}"
         suffix = self._backend.case_file_suffix
-        for sub_directory in self._get_sub_directories(groups):
-            root = f"{self.filename}{sub_directory}"
-            for name in uri.list_names(root):
-                if suffix and uri.is_dir(f"{root}{name}"):
-                    continue
-                with self._file(f"{root}{name}", True) as file:
-                    if file.is_exist(group):
-                        yield name.removesuffix(suffix) if suffix else name
+        for name in uri.list_names(root):
+            if suffix and uri.is_dir(f"{root}{name}"):
+                continue
+            with self._file(f"{root}{name}", True) as file:
+                if file.is_exist(group):
+                    yield name.removesuffix(suffix) if suffix else name
 
-    def get_names(self, groups: str, index: list[int] | None = None) -> list[str]:
-        if index is None and groups in self._names_cache:
-            return self._names_cache[groups]
-
-        sorted_names = sorted(self._iter_names(groups))
-        if index is None:
-            self._names_cache[groups] = sorted_names
-            return sorted_names
-        return [name for i, name in enumerate(sorted_names) if i in index]
+    def get_names(self, groups: str) -> list[str]:
+        if groups not in self._names_cache:
+            self._names_cache[groups] = sorted(self._iter_names(groups))
+        return self._names_cache[groups]
 
     def select_names(self, groups: str, requested: set[str] | None) -> list[str]:
         """The names of ``groups`` this root holds, narrowed to ``requested``.
@@ -832,15 +779,7 @@ class Dataset:
         if requested is None or not self.is_directory:
             names = self.get_names(groups)
             return names if requested is None else sorted(requested.intersection(names))
-        group = groups.split("/")[-1]
-        return sorted(
-            {
-                name
-                for sub_directory in self._get_sub_directories(groups)
-                for name in requested
-                if _is_listed_name(name) and self._holds(sub_directory, group, name)
-            }
-        )
+        return sorted(name for name in requested if _is_listed_name(name) and self._holds(groups, name))
 
     def get_group(self) -> list[str]:
         if self.manifest is not None:
@@ -879,8 +818,8 @@ class Dataset:
         return list(groups)
 
     def get_infos(self, groups: str, name: str) -> tuple[list[int], Attribute]:
-        # The header read is memoised; copies go in and out so a caller cannot mutate the cache.
-        cache_key = (groups, name)
+        # The header read is memoized; copies go in and out so a caller cannot mutate the cache.
+        cache_key = (groups, name, self.level)
         cached = self._infos_cache.get(cache_key)
         if cached is None:
             shape, attr = self._resolve_entry(groups, name, lambda file, group, entry: file.get_infos(group, entry))

@@ -21,7 +21,6 @@ import collections
 import difflib
 import functools
 import inspect
-import logging
 import os
 import posixpath
 import re
@@ -33,23 +32,24 @@ import types
 import typing
 import uuid
 import warnings
-from collections.abc import Iterable, Iterator, Mapping, MutableMapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
+from functools import partial
 from pathlib import Path
 from typing import Any, Literal, Union, get_args, get_origin
 
 import ruamel.yaml
+import ruamel.yaml.constructor
 from ruamel.yaml.comments import CommentedMap as _CommentedMap
 from ruamel.yaml.error import CommentMark
 from ruamel.yaml.tokens import CommentToken
 
 from konfai.utils.errors import ConfigError, KonfAIWarning
-
-_log = logging.getLogger(__name__)
+from konfai.utils.utils import environment_variable
 
 #: ``owner/name[@revision]:path``: a file of a Hugging Face model repository.
 _HUB_FILE = re.compile(r"^(?P<repo>[\w.-]+/[\w.-]+)(?:@(?P<revision>[^:]+))?:(?P<path>[^:]+)$")
@@ -59,6 +59,14 @@ _HubOrigin = tuple[str, str | None, str]
 #: of them is a cycle, and a relative include of a Hub file is read from the same repository. One per load, so two
 #: threads reading the same file do not see each other's.
 _including: ContextVar[tuple[tuple[Path, _HubOrigin | None], ...]] = ContextVar("_including", default=())
+
+
+def beside(file: Path | str, reference: str) -> Path:
+    """The folder a relative path that ``file`` names is read from: beside a link first (a Hugging Face snapshot links
+    each file to a blob named by its hash), then beside its target."""
+    file = Path(file).absolute()
+    folders = (file.parent, file.resolve().parent)
+    return next((folder for folder in folders if (folder / reference).exists()), file.parent)
 
 
 class Included(_CommentedMap):
@@ -81,7 +89,14 @@ class Included(_CommentedMap):
     @classmethod
     def from_yaml(cls, constructor: Any, node: Any) -> "Included":
         # ruamel names a file stream by its path and a string "<unicode string>", whose parent is the working directory
-        return _included(str(constructor.construct_scalar(node)), Path(node.start_mark.name).resolve().parent)
+        spec = str(constructor.construct_scalar(node))
+        return _included(spec, beside(node.start_mark.name, spec.partition("#")[0]))
+
+
+class _IncludingConstructor(ruamel.yaml.constructor.RoundTripConstructor):
+    """The round-trip constructor that reads ``!include``. ruamel registers a tag on the constructor's class: on
+    ``RoundTripConstructor`` itself, every other round-trip YAML of the process would read the tag too, once
+    KonfAI's had been made."""
 
 
 def _yaml() -> ruamel.yaml.YAML:
@@ -89,6 +104,7 @@ def _yaml() -> ruamel.yaml.YAML:
     is not reentrant, and an include is read while the file naming it is."""
     instance = ruamel.yaml.YAML()
     instance.width = 4096  # the write-back keeps a long line (a label list, a path) on its line
+    instance.Constructor = _IncludingConstructor
     instance.register_class(Included)
     return instance
 
@@ -127,7 +143,7 @@ def _resolve(spec: str, base: Path, includer: _HubOrigin | None) -> tuple[Path, 
             raise ConfigError(f"'!include {spec}' leaves the repository '{includer[0]}' it is read from.")
         origin = (includer[0], includer[1], inside)
     else:
-        return (base / reference).resolve(), None
+        return (base / reference).absolute(), None  # a link as itself: its own includes are read beside it
     return _hub_download(spec, origin), origin
 
 
@@ -140,7 +156,7 @@ def _included(spec: str, base: Path) -> Included:
             "An include is a path relative to the file that names it, an absolute path, or"
             " 'owner/name[@revision]:path' on the Hugging Face Hub, then '#KEY.KEY' for a block inside it.",
         )
-    if path in (read for read, _ in chain):
+    if path.resolve() in (read.resolve() for read, _ in chain):
         names = " -> ".join(str(read) for read in [*(read for read, _ in chain), path])
         raise ConfigError(
             f"'!include {spec}' closes a cycle: {names}.", "An included file cannot include its includer."
@@ -304,8 +320,8 @@ def _inline(tree: object) -> bool:
     return changed
 
 
-def _anchor_model_paths(tree: object, base: Path) -> bool:
-    """Make every relative model-YAML ``classpath`` under ``tree`` absolute against ``base``;
+def _anchor_model_paths(tree: object, base: Callable[[str], Path]) -> bool:
+    """Make every relative model-YAML ``classpath`` under ``tree`` absolute, in the folder ``base`` gives for it;
     whether any changed. The catalog spelling (``default|Name.yml``) is not a path."""
     changed = False
     if isinstance(tree, dict):
@@ -316,7 +332,7 @@ def _anchor_model_paths(tree: object, base: Path) -> bool:
             and Path(classpath).suffix.lower() in {".yaml", ".yml"}
             and not Path(classpath).is_absolute()
         ):
-            tree["classpath"] = str((base / classpath).resolve())
+            tree["classpath"] = str((base(classpath) / classpath).resolve())
             changed = True
         for value in tree.values():
             changed = _anchor_model_paths(value, base) or changed
@@ -326,19 +342,21 @@ def _anchor_model_paths(tree: object, base: Path) -> bool:
     return changed
 
 
-def _record_tree(path: Path, base: Path) -> tuple[dict, bool]:
+def _record_tree(path: Path, source: Path) -> tuple[dict, bool]:
     """``path``'s tree as a run's record holds it, and whether that differs from the file: every included block in
-    place, every relative model YAML anchored to ``base``, the folder it resolved from (the record lies elsewhere)."""
+    place, every relative model YAML anchored where ``source``, the run's config, names it (the record lies elsewhere)."""
     tree = _load_tree(path)
     inlined = _inline(tree)
-    return tree, _anchor_model_paths(tree, base) or inlined
+    return tree, _anchor_model_paths(tree, partial(beside, source)) or inlined
 
 
 def snapshot(source: Path, target: Path) -> None:
     """Copy the config ``source`` to ``target`` as the record of a run: an included block is written in place and a
     relative model YAML anchored, so the record stands alone where it lies and a later change of the included file
-    does not change it."""
-    tree, rewritten = _record_tree(source, source.resolve().parent)
+    does not change it. A record ``-c`` names is the run's config already: nothing is copied."""
+    if target.exists() and target.samefile(source):
+        return
+    tree, rewritten = _record_tree(source, source)
     if rewritten:
         _write_tree(target, tree)
     else:
@@ -426,6 +444,38 @@ def _normalize_chain_lists(tree: object, keys: Sequence[str]) -> None:
         node = child
 
 
+def value_at(tree: object, path: str) -> Any:
+    """The value at the dotted ``path`` of a config tree, ``None`` where it holds none."""
+    for key in path.split("."):
+        tree = tree.get(_unescape_key_component(key)) if isinstance(tree, collections.abc.Mapping) else None
+    return tree
+
+
+@contextmanager
+def amended(filename: Path, tree: dict, changes: Iterable[tuple[str, object]]) -> Iterator[dict]:
+    """Bind from ``tree``, the config read from ``filename``, with ``changes`` made to a copy of it: a dotted path and
+    its new value each, ``None`` to remove the key. Yields the copy, which receives the defaults bound inside the
+    block; no file is written."""
+    tree = deepcopy(tree)
+    for path, value in changes:
+        block, _, name = path.rpartition(".")
+        _normalize_chain_lists(tree, [_unescape_key_component(key) for key in path.split(".")])
+        parent = value_at(tree, block)
+        if not isinstance(parent, collections.abc.MutableMapping):
+            raise ConfigError(f"Cannot set '{path}': the run's config has no block '{block}'.")
+        if value is None:
+            parent.pop(_unescape_key_component(name), None)
+        else:
+            parent[_unescape_key_component(name)] = deepcopy(value)
+    shared = _SharedTree(filename, tree)
+    _shared_trees.append(shared)
+    try:
+        with environment_variable("KONFAI_config_file", str(filename)):
+            yield tree
+    finally:
+        _shared_trees.remove(shared)
+
+
 def _shared_tree(filename: Path) -> _SharedTree | None:
     for shared in reversed(_shared_trees):
         if shared.filename == filename:
@@ -476,6 +526,19 @@ class _KeyLedger:
                 close = difflib.get_close_matches(key, defaulted, n=1)
                 if close:
                     lines.append(f"'{'.'.join(level)}.{key}': did you mean '{close[0]}'?")
+        return lines
+
+    def misplaced(self, root: str) -> list[str]:
+        """One line per key under ROOT nothing read, while a block right under its level reads it: the argument of a
+        model written beside the network that takes it, for one."""
+        lines = []
+        for level in sorted(level for level in self.present if level[0] == root):
+            blocks = sorted(block for block in self.consumed if block[:-1] == level)
+            for key in sorted(self.present[level] - self.consumed[level]):
+                homes = [block for block in blocks if key in self.consumed[block]]
+                if homes:
+                    paths = " and ".join(f"'{'.'.join(home)}.{key}'" for home in homes)
+                    lines.append(f"'{'.'.join(level)}.{key}': move it to {paths}.")
         return lines
 
 
@@ -564,13 +627,15 @@ def strict_config(root: str, refuse: bool = True) -> Iterator[None]:
     finally:
         _ledgers.remove(ledger)
         unknown = ledger.unknown(root)
-        # A misspelt key beside the key that took its default in its place: the value written would be
-        # lost to the default, so the workflows that only warn about an unknown key refuse this one.
+        # A misspelt key beside the key that took its default in its place, or a key one level above the block that
+        # reads it: the value written would be lost, so the workflows that only warn about an unknown
+        # key refuse this one.
         misspelt = ledger.misspellings(root) if completed and not refuse else []
+        misplaced = ledger.misplaced(root) if completed and not refuse else []
         if shared is not None:
             _shared_trees.remove(shared)
             # A failed or refused run leaves the file as it was.
-            if (completed or _initializing) and not ((refuse and unknown) or misspelt):
+            if (completed or _initializing) and not ((refuse and unknown) or misspelt or misplaced):
                 shared.flush()
     if misspelt:
         raise ConfigError(
@@ -578,6 +643,13 @@ def strict_config(root: str, refuse: bool = True) -> Iterator[None]:
             " so its value would be lost.",
             *misspelt,
             "Fix the spelling, or remove the key.",
+        )
+    if misplaced:
+        raise ConfigError(
+            f"Key(s) at the wrong level of the {root} configuration: the block that reads each does not see it there,"
+            " and its value would be lost.",
+            *misplaced,
+            "Move the key, or remove it.",
         )
     if unknown:
         _report(
@@ -613,15 +685,11 @@ class Config:
 
     def __enter__(self):
         if not self.filename.exists():
-            if os.environ.get("KONFAI_CONFIG_MODE") == "Import":
-                self.filename.parent.mkdir(parents=True, exist_ok=True)
-                self.filename.touch()
-            else:
-                raise ConfigError(
-                    f"Config file '{self.filename.resolve()}' does not exist.",
-                    "Generate a resolved default with `konfai <COMMAND> --init` "
-                    "(e.g. `konfai TRAIN --init -c Config.yml`), or point -c at an existing file.",
-                )
+            raise ConfigError(
+                f"Config file '{self.filename.resolve()}' does not exist.",
+                "Generate a resolved default with `konfai <COMMAND> --init` "
+                "(e.g. `konfai TRAIN --init -c Config.yml`), or point -c at an existing file.",
+            )
 
         self._shared = _shared_tree(self.filename)
         self.data = self._shared.tree if self._shared is not None else _load_tree(self.filename)
@@ -691,13 +759,8 @@ class Config:
             if isinstance(value, dict):
                 value_config = {}
                 dict_value = {}
-                for key in value:
+                for key, value_tmp in value.items():
                     resolved = str(Config._default_value(key))
-                    if resolved in value:
-                        value_tmp = value[resolved]
-                    else:
-                        value_tmp = next(v for k, v in value.items() if "default" in k)
-
                     # dict[str, Object] entries are materialized by a later nested Config context (None
                     # placeholder); primitive entries must be persisted here or the write-back drops them.
                     value_config[resolved] = value_tmp if isinstance(value_tmp, int | float | str | bool) else None
@@ -746,12 +809,8 @@ def config(key: str | None = None):
 
 _WORKFLOW_ROOTS = frozenset({"Trainer", "Predictor", "Evaluator", "Transformer"})
 
-_CONFIG_PRIMITIVE_TYPES = {
-    int,
-    str,
-    bool,
-    float,
-}
+#: The types a single YAML value converts to by calling them.
+_CONFIG_PRIMITIVE_TYPES = {int, str, bool, float, Path}
 
 
 def _tensor_type() -> type | None:
@@ -780,9 +839,6 @@ def _annotation_namespace(function) -> dict[str, Any]:
 
 
 def _resolve_annotation(function, annotation, section_key: str, name: str):
-    if annotation in {"int", "float", "bool", "str"}:
-        return {"int": int, "float": float, "bool": bool, "str": str}[annotation]
-
     if not isinstance(annotation, str):
         return annotation
 
@@ -795,13 +851,6 @@ def _resolve_annotation(function, annotation, section_key: str, name: str):
                 "Literal": Literal,
                 "Sequence": Sequence,
                 "Union": Union,
-                "bool": bool,
-                "dict": dict,
-                "float": float,
-                "int": int,
-                "list": list,
-                "str": str,
-                "tuple": tuple,
                 "typing": typing,
                 **({"torch": sys.modules["torch"]} if "torch" in sys.modules else {}),
             },
@@ -814,17 +863,18 @@ def _resolve_annotation(function, annotation, section_key: str, name: str):
         ) from exc
 
 
-def _unwrap_optional(annotation) -> tuple[Any, bool]:
-    """Return ``(bound type, was Optional[X])``. Only ``X | None`` collapses to ``X``; a genuine union
-    (``float | str``) is kept intact."""
-    origin = get_origin(annotation)
-    if origin not in {Union, types.UnionType}:
-        return annotation, False
-
-    args = [arg for arg in get_args(annotation) if arg not in {type(None), types.NoneType}]
-    if len(args) == 1:
-        return args[0], True
-    return annotation, False
+def _unwrap(annotation: Any) -> tuple[Any, bool, tuple[Any, ...]]:
+    """``(bound type, was Optional, hints)`` of ``T | None`` and ``Annotated[T, *hints]``, one inside the other or not.
+    Only ``X | None`` collapses to ``X``; a genuine union (``float | str``) is kept intact."""
+    hints = getattr(annotation, "__metadata__", ())
+    bare = get_args(annotation)[0] if hints else annotation
+    if get_origin(bare) not in {Union, types.UnionType}:
+        return bare, False, hints
+    members = [member for member in get_args(bare) if member is not types.NoneType]
+    if len(members) > 1:
+        return bare, False, hints
+    inner = getattr(members[0], "__metadata__", ())
+    return get_args(members[0])[0] if inner else members[0], True, hints + inner
 
 
 def _admits_none(annotation: object) -> bool:
@@ -893,7 +943,7 @@ def _convert_union_sequence_value(
                 continue
             if candidate_type is _tensor_type():
                 converted = value if isinstance(value, candidate_type) else sys.modules["torch"].tensor(value)
-            elif candidate_type in {int, float, bool, str}:
+            elif candidate_type in _CONFIG_PRIMITIVE_TYPES:
                 if isinstance(value, Mapping | list | tuple):
                     continue
                 converted = _coerce_config_value(value, candidate_type, where)
@@ -991,58 +1041,22 @@ def _coerce_config_value(value: object, annotation: object, where: str) -> objec
         if not isinstance(value, Mapping) or args[0] is not str or any(not isinstance(key, str) for key in value):
             raise ConfigError(f"'{where}' expects a mapping with string keys, got '{value}'.")
         return {key: _coerce_config_value(item, args[1], f"{where}.{key}") for key, item in value.items()}
-    if annotation in {int, float, bool, str}:
-        try:
-            if value is None or isinstance(value, Mapping | list | tuple):
-                raise TypeError("expected a scalar")
-            return _coerce_scalar(value, annotation)
-        except (ValueError, TypeError) as exc:
-            raise ConfigError(f"{where} is not a {annotation.__name__}: '{value}'.") from exc
-    raise ConfigError(f"'{where}' is annotated {annotation}, which the config cannot bind.")
-
-
-def _bind_primitive(config: Config, param: inspect.Parameter, annotation, section_key: str) -> object:
-    value = config.get_value(param.name, param.default)
-    if annotation in {int, float, bool, str} and value is not None:
+    if annotation in _CONFIG_PRIMITIVE_TYPES:
         if isinstance(value, Mapping | list | tuple):
             # `str` never fails to coerce: a nested block or list is refused here, not bound as a repr.
             shape = "a nested block" if isinstance(value, Mapping) else "a list"
             raise ConfigError(
-                f"Parameter '{section_key}.{param.name}' was given {shape}, but it takes a {annotation.__name__}.",
-                f"Write it as a single value ('{param.name}: <{annotation.__name__}>').",
+                f"'{where}' was given {shape}, but it takes a {annotation.__name__}.", "Write it as a single value."
             )
         try:
-            value = _coerce_scalar(value, annotation)
+            if value is None:
+                raise TypeError("expected a scalar")
+            return _coerce_scalar(value, annotation)
         except (ValueError, TypeError) as exc:
             raise ConfigError(
-                f"Invalid value '{value}' for field '{param.name}' "
-                f"(expected {annotation.__name__}, got {type(value).__name__}) "
-                f"in config section '{section_key}'."
+                f"Invalid value '{value}' for '{where}' (expected {annotation.__name__}, got {type(value).__name__})."
             ) from exc
-    return value
-
-
-def _bind_path(config: Config, param: inspect.Parameter) -> Path | None:
-    raw = config.get_value(param.name, param.default)
-    if raw is None:
-        return None
-    path = Path(str(raw))
-    if not path.exists():
-        _log.warning(
-            "Path '%s' for field '%s' does not exist (resolved: '%s'; %s).",
-            raw,
-            param.name,
-            path.resolve(),
-            "absolute" if path.is_absolute() else "relative path",
-        )
-    return path
-
-
-def _bind_sequence(config: Config, param: inspect.Parameter, annotation, section_key: str) -> object:
-    values: Any = config.get_value(param.name, param.default)
-    if values is None:
-        return None
-    return _coerce_config_value(values, annotation, f"{section_key}.{param.name}")
+    raise ConfigError(f"'{where}' is annotated {annotation}, which the config cannot bind.")
 
 
 def _bind_dict(config: Config, param: inspect.Parameter, annotation, section_key: str) -> object:
@@ -1056,7 +1070,7 @@ def _bind_dict(config: Config, param: inspect.Parameter, annotation, section_key
     values: Any = config.get_value(param.name, param.default)
     if values is None or value_type is Any:
         return values
-    if value_type in {int, str, bool, float} or get_origin(value_type) in {
+    if value_type in _CONFIG_PRIMITIVE_TYPES or get_origin(value_type) in {
         Union,
         types.UnionType,
         list,
@@ -1119,9 +1133,7 @@ def _bind_config_object(config: Config, param: inspect.Parameter, annotation, is
 def _bind_parameter(function, config: Config, param: inspect.Parameter, section_key: str) -> object:
     """The config-bound value for one signature parameter, or ``_SKIP`` (dispatch by annotation kind)."""
     annotation = _resolve_annotation(function, param.annotation, section_key, param.name)
-    if hasattr(annotation, "__metadata__"):  # Annotated[T, meta]: bind on T, meta is a UI hint
-        annotation = get_args(annotation)[0]
-    annotation, is_optional = _unwrap_optional(annotation)
+    annotation, is_optional, _ = _unwrap(annotation)
     # After unwrapping, so ``Literal[X] | None`` binds as a literal (or None).
     if get_origin(annotation) is Literal:
         return _bind_literal(config, param, annotation, is_optional, section_key)
@@ -1136,7 +1148,6 @@ def _bind_parameter(function, config: Config, param: inspect.Parameter, section_
         origin in {Union, types.UnionType, list, tuple, Sequence, dict}
         or annotation in _CONFIG_PRIMITIVE_TYPES
         or annotation is Any
-        or annotation is Path
         or is_tensor
     ):
         return _bind_config_object(config, param, annotation, is_optional, section_key)
@@ -1154,28 +1165,16 @@ def _bind_parameter(function, config: Config, param: inspect.Parameter, section_
             f" or '{param.name}: None' to bind None on purpose.",
         )
 
-    if origin in {Union, types.UnionType}:
-        value = config.get_value(param.name, param.default)
-        return (
-            None
-            if value is None
-            else _convert_union_sequence_value(value, get_args(annotation), f"{section_key}.{param.name}")
-        )
-
+    if origin is dict:
+        return _bind_dict(config, param, annotation, section_key)
+    value = config.get_value(param.name, param.default)
+    if value is None or annotation is Any:
+        return value
+    where = f"{section_key}.{param.name}"
     if is_tensor:
         # A bare (or Optional) Tensor parameter is a value: the YAML scalar/list binds through torch.tensor.
-        value = config.get_value(param.name, param.default)
-        return None if value is None else _convert_union_sequence_value(value, (tensor,), f"{section_key}.{param.name}")
-
-    if annotation in _CONFIG_PRIMITIVE_TYPES or annotation is Any:
-        return _bind_primitive(config, param, annotation, section_key)
-
-    if annotation is Path:
-        return _bind_path(config, param)
-
-    if origin in {list, tuple, Sequence}:
-        return _bind_sequence(config, param, annotation, section_key)
-    return _bind_dict(config, param, annotation, section_key)
+        return _convert_union_sequence_value(value, (annotation,), where)
+    return _coerce_config_value(value, annotation, where)
 
 
 def apply_config(konfai_args: str | None = None):
@@ -1198,10 +1197,8 @@ def apply_config(konfai_args: str | None = None):
             key = getattr(function, "_key", None)
             key_tmp = konfai_args + ("." + key if key is not None else "") if konfai_args is not None else key
             if _binds_from_file() and key_tmp is not None:
-                previous_path = os.environ.get("KONFAI_CONFIG_PATH")
-                os.environ["KONFAI_CONFIG_PATH"] = key_tmp
                 without = kwargs["konfai_without"] if "konfai_without" in kwargs else []
-                try:
+                with environment_variable("KONFAI_CONFIG_PATH", key_tmp):
                     with Config(key_tmp) as config:
                         if not isinstance(config.config, collections.abc.Mapping):
                             if config.config in (None, "None"):
@@ -1237,11 +1234,6 @@ def apply_config(konfai_args: str | None = None):
                             if value is not _SKIP:
                                 kwargs[param.name] = value
                         return function(*args, **kwargs)
-                finally:
-                    if previous_path is None:
-                        os.environ.pop("KONFAI_CONFIG_PATH", None)
-                    else:
-                        os.environ["KONFAI_CONFIG_PATH"] = previous_path
             return function(*args, **kwargs)
 
         return new_function

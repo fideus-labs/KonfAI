@@ -20,3 +20,12 @@ test("a live stream that drops is reconnected, and the events before the drop ar
   await expect.poll(async () => (await state()).lines, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
   expect((await state()).run).toBe("RUN_1");
 });
+
+test("every run the server lists is kept, the newest first", async ({ page }) => {
+  const runs = Array.from({ length: 9 }, (_, i) => `RUN_${9 - i}`);
+  const body = runs.map((run) => `data: ${JSON.stringify({ type: "run", run, kind: "train", status: "done" })}\n\n`).join("");
+  await page.route("**/api/live**", (route) => route.fulfill({ status: 200, contentType: "text/event-stream", body }));
+  await mount(page, "StreamProbe", { session: "S" });
+
+  await expect.poll(async () => JSON.parse(await page.locator("#stream").innerText()).runs).toEqual(runs);
+});

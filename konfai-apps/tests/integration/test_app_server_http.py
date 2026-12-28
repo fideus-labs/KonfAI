@@ -99,27 +99,54 @@ def test_job_result_endpoint_reports_pending_and_done_jobs(
     client: TestClient,
     tmp_path: Path,
 ) -> None:
-    previous_jobs = dict(app_server.JOBS)
+    previous_jobs = dict(app_server.SERVER_STATE.jobs)
     pending_job = _make_job("pending", "running")
     zip_path = tmp_path / "result.zip"
     zip_path.write_bytes(b"PK\x03\x04demo")
     done_job = _make_job("done", "done", zip_path=zip_path)
-    app_server.JOBS.clear()
-    app_server.JOBS[pending_job.job_id] = pending_job
-    app_server.JOBS[done_job.job_id] = done_job
+    app_server.SERVER_STATE.jobs.clear()
+    app_server.SERVER_STATE.jobs[pending_job.job_id] = pending_job
+    app_server.SERVER_STATE.jobs[done_job.job_id] = done_job
+    killed_job = _make_job("killed", "running")
+    app_server.SERVER_STATE.jobs[killed_job.job_id] = killed_job
 
     try:
+        assert client.post(f"/jobs/{killed_job.job_id}/kill").json()["status"] == "killed"
+        killed = client.get(f"/jobs/{killed_job.job_id}/result")
         pending = client.get(f"/jobs/{pending_job.job_id}/result")
         done = client.get(f"/jobs/{done_job.job_id}/result")
     finally:
-        app_server.JOBS.clear()
-        app_server.JOBS.update(previous_jobs)
+        app_server.SERVER_STATE.jobs.clear()
+        app_server.SERVER_STATE.jobs.update(previous_jobs)
 
     assert pending.status_code == 202
     assert pending.json() == {"job_id": "pending", "status": "running"}
+    assert (killed.status_code, killed.json()["error"]) == (500, "Killed by user")
     assert done.status_code == 200
     assert done.content == b"PK\x03\x04demo"
     assert done.headers["content-type"] == "application/zip"
+
+
+def test_a_second_log_stream_of_a_job_is_refused_with_its_own_status(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One log stream a job: the refusal is a 429, so it leaves before the 200 a stream starts with."""
+    monkeypatch.delenv("KONFAI_API_TOKEN", raising=False)
+    job = _make_job("streamed", "running")
+    job.log_q.put_nowait("__DONE__")
+    monkeypatch.setitem(app_server.SERVER_STATE.jobs, job.job_id, job)
+    monkeypatch.setattr(app_server.SERVER_STATE, "active_sse_jobs", {job.job_id})  # a stream of the job is open
+
+    refused = client.get(f"/jobs/{job.job_id}/logs")
+    app_server.SERVER_STATE.active_sse_jobs.clear()
+    stream = client.get(f"/jobs/{job.job_id}/logs")
+
+    assert refused.status_code == 429
+    assert refused.json()["detail"] == "Log stream already open for this job"
+    assert stream.status_code == 200
+    assert "data: __DONE__" in stream.text
+    assert not app_server.SERVER_STATE.active_sse_jobs  # the stream gave its place back
+    assert app_server.SERVER_STATE.active_sse_global == 0
 
 
 @pytest.fixture
@@ -166,6 +193,19 @@ _UPLOADS: dict[str, tuple[list, dict[str, str]]] = {
 def _post(client: TestClient, endpoint: str, **fields: str):  # type: ignore[no-untyped-def]
     files, groups = _UPLOADS[endpoint]
     return client.post(f"/apps/demo/{endpoint}", files=files, data={**groups, **fields})
+
+
+@pytest.mark.parametrize("endpoint", ["infer", "pipeline"])
+def test_a_job_names_its_checkpoints_or_counts_them(submit, endpoint: str) -> None:
+    client, scheduled = submit
+
+    assert _post(client, endpoint, ensemble_models="CV_0,CV_1").status_code == 200
+    assert _post(client, endpoint, ensemble="3").status_code == 200
+
+    (_, named), (_, counted) = scheduled
+    assert named[named.index("--ensemble-models") :][:3] == ["--ensemble-models", "CV_0", "CV_1"]
+    assert "--ensemble" not in named  # the command refuses the two together
+    assert counted[counted.index("--ensemble") + 1] == "3" and "--ensemble-models" not in counted
 
 
 def test_a_run_job_runs_the_runner_an_installed_package_registers(submit, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -249,8 +289,8 @@ def test_a_config_file_named_inside_the_app_still_reaches_the_job(submit, value:
 
     assert response.status_code == 200
     cmd = scheduled[0][1]
-    assert cmd[cmd.index("--prediction_file") + 1] == value
-    assert cmd[cmd.index("--ensemble_models") + 1 : cmd.index("--ensemble_models") + 3] == ["fold_0", "CV_1.pt"]
+    assert cmd[cmd.index("--prediction-file") + 1] == value
+    assert cmd[cmd.index("--ensemble-models") + 1 : cmd.index("--ensemble-models") + 3] == ["fold_0", "CV_1.pt"]
 
 
 @pytest.mark.parametrize("groups", [None, "", "one", "1", "3", "0,2", "-1,3"])
@@ -263,7 +303,7 @@ def test_group_sizes_that_do_not_cover_the_uploads_are_refused(submit, groups: s
 
     assert response.status_code == 422, [cmd for _, cmd in scheduled]
     assert scheduled == []
-    assert app_server.JOBS == {}
+    assert app_server.SERVER_STATE.jobs == {}
 
 
 @pytest.mark.parametrize(
@@ -301,7 +341,7 @@ def _finished(tmp_path: Path, script: str, monkeypatch: pytest.MonkeyPatch) -> a
     job = _make_job("ran", "queued", tmp_path / "result.zip")
     job.run_dir, job.output_dir = tmp_path, tmp_path / "Output"
     job.output_dir.mkdir()  # as the server makes it
-    monkeypatch.setitem(app_server.JOBS, job.job_id, job)
+    monkeypatch.setitem(app_server.SERVER_STATE.jobs, job.job_id, job)
     app_server._run_job_sync(job, [sys.executable, "-c", script])
     return job
 
@@ -623,3 +663,34 @@ def test_a_local_app_named_relatively_reaches_the_session_worker_whole(
     monkeypatch.chdir(tmp_path)
     assert app_server._worker_app("./models/demo#fast") == f"{tmp_path / 'models' / 'demo'}#fast"
     assert app_server._worker_app("VBoussot/ImpactSynth:MR") == "VBoussot/ImpactSynth:MR"
+
+
+@pytest.mark.parametrize(("endpoint", "stores"), [("infer", "save_upload_groups"), ("fine_tune", "extract_zip_safely")])
+def test_an_upload_is_stored_off_the_event_loop(
+    submit, monkeypatch: pytest.MonkeyPatch, endpoint: str, stores: str
+) -> None:
+    """On it, the server answers no one else while it copies or extracts gigabytes."""
+    client, scheduled = submit
+    store = getattr(app_server, stores)
+
+    def off_the_loop(*args):  # type: ignore[no-untyped-def]
+        with pytest.raises(RuntimeError, match="no running event loop"):
+            asyncio.get_running_loop()
+        return store(*args)
+
+    monkeypatch.setattr(app_server, stores, off_the_loop)
+
+    assert _post(client, endpoint).status_code == 200
+    assert len(scheduled) == 1
+
+
+def test_a_local_app_named_relatively_reaches_its_job_whole(
+    submit, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client, scheduled = submit
+    (tmp_path / "demo").mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    assert _post(client, "infer").status_code == 200
+
+    assert scheduled[0][1][:3] == ["konfai-apps", "infer", str(tmp_path / "demo")]

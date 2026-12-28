@@ -5,7 +5,7 @@ import { expect, test } from "@playwright/test";
 const answers: Record<string, unknown> = {
   "/konfai-logo.png?": '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"/>',
   "/api/auth?": { required: false, authenticated: true },
-  "/api/health?": { agent: "ready", tools: 50 },
+  "/api/health?": { tools: 50 },
   "/api/sessions?": { sessions: ["S"], titles: { S: "Lung study" }, datasets: {} },
   "/api/sessions/status?": { statuses: {} },
   "/api/system?": { gpus: [], ram: null, cpu: null },

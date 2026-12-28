@@ -88,22 +88,22 @@ EVALUATION_TEMPLATE = """Evaluator:
 """
 
 
-def _create_paired_dataset(dataset_dir: Path, predictions_dir: Path) -> None:
+def _create_paired_dataset(dataset_dir: Path, predictions_dir: Path, shape: tuple[int, ...]) -> None:
     """Ground-truth CT and a spatially-varying 'prediction' per case, so the metrics are non-trivial."""
     rng = np.random.default_rng(7)
     for idx in range(3):
         (dataset_dir / f"CASE_{idx:03d}").mkdir(parents=True)
         (predictions_dir / f"CASE_{idx:03d}").mkdir(parents=True)
-        ct = rng.normal(size=(12, 16, 16)).astype(np.float32)
+        ct = rng.normal(size=shape).astype(np.float32)
         sct = (0.85 * ct + 0.1 * rng.normal(size=ct.shape) + 0.02 * idx).astype(np.float32)
         write_image(dataset_dir / f"CASE_{idx:03d}" / "CT.mha", ct, SimpleITK.sitkFloat32)
         write_image(predictions_dir / f"CASE_{idx:03d}" / "sCT.mha", sct, SimpleITK.sitkFloat32)
 
 
-def _run_evaluation(experiment_dir: Path, memory_budget: str) -> str:
+def _run_evaluation(experiment_dir: Path, memory_budget: str, shape: tuple[int, ...]) -> str:
     dataset_dir = experiment_dir / "Dataset"
     predictions_dir = experiment_dir / "PredictionsData"
-    _create_paired_dataset(dataset_dir, predictions_dir)
+    _create_paired_dataset(dataset_dir, predictions_dir, shape)
     (experiment_dir / "Evaluation.yml").write_text(
         EVALUATION_TEMPLATE.replace("__DATASET_DIR__", str(dataset_dir))
         .replace("__PREDICTIONS_DIR__", str(predictions_dir))
@@ -148,17 +148,18 @@ def _read_metrics(experiment_dir: Path) -> dict:
     return json.loads(metrics_path.read_text(encoding="utf-8"))
 
 
-def test_streamed_evaluation_matches_whole_volume(tmp_path: Path) -> None:
+@pytest.mark.parametrize("shape", [(12, 16, 16), (1, 64, 64), (64, 64, 1)])
+def test_streamed_evaluation_matches_whole_volume(tmp_path: Path, shape: tuple[int, ...]) -> None:
     whole_dir = tmp_path / "whole"
     streamed_dir = tmp_path / "streamed"
     whole_dir.mkdir()
     streamed_dir.mkdir()
 
-    _run_evaluation(whole_dir, "None")
-    # A case here is 2 groups x 12x16x16 float32 = 24 KiB resident; 40000 bytes cannot hold it at the
+    _run_evaluation(whole_dir, "None", shape)
+    # A case here is 2 groups x 12x16x16 float32 = 24 KiB resident, or more; 40000 bytes cannot hold it at the
     # sizing's 24 B/voxel, so the run must patch, every slot read with SSIM's halo of 3. The log line
     # is the proof the streamed path actually executed.
-    streamed_log = _run_evaluation(streamed_dir, "40000b")
+    streamed_log = _run_evaluation(streamed_dir, "40000b", shape)
     assert "disjoint patches" in streamed_log, f"budget run did not take the patched path:\n{streamed_log}"
     assert "read with a halo of 3" in streamed_log
 
@@ -192,6 +193,7 @@ def test_streamed_evaluation_matches_whole_volume(tmp_path: Path) -> None:
         assert streamed_map_path.exists(), f"streamed run wrote no error map for {case}"
         whole_map = SimpleITK.ReadImage(str(whole_map_path))
         streamed_map = SimpleITK.ReadImage(str(streamed_map_path))
+        assert whole_map.GetSize() == shape[::-1], case
         assert streamed_map.GetSpacing() == whole_map.GetSpacing(), case
         np.testing.assert_array_equal(
             SimpleITK.GetArrayFromImage(streamed_map),

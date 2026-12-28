@@ -80,7 +80,9 @@ include. For your own model:
   helper file cannot end in `.pt` or `.safetensors`: an app reserves those for its models.
 - Where the bundle holds no `requirements.txt` (passed with `--requirements`, a
   support file, or one it keeps), the command drafts one from the imports of its
-  `Model.py`. Check it before distributing the app.
+  `Model.py`. Check it before distributing the app. A line naming `konfai` or
+  `konfai-apps` installs nothing: it states the version the app needs, and a run on
+  another one is refused.
 
 ## Check the packaged result
 

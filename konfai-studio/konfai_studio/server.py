@@ -17,19 +17,22 @@ import json
 import os
 import re
 import shutil
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager, suppress
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Query, Request
+import psutil
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, StreamingResponse
-from konfai_mcp.metrics_service import metric_direction, metric_run_name, top_level_metrics
+from konfai_mcp.metrics_service import metric_direction, metric_files, metric_run_name, top_level_metrics
+from konfai_mcp.server_scout import read_report, report_dir, report_summary
+from konfai_mcp.workspace import WorkspaceLayout, run_config_path
 from pydantic import BaseModel
 
-from .agent import call_mcp_tool, suggest_title
+from .agent import VOLUME_EXTENSIONS, call_mcp_tool, suggest_title
 from .auth import _AuthGate
 from .auth import router as auth_router
 from .fidlab import router as fidlab_router
@@ -46,6 +49,7 @@ from .paths import (
     _session_dir,
     _session_path,
     _studio_session_dir,
+    _workspace_root,
 )
 from .registry import _Registry
 from .tensorboard import reap_tb_servers
@@ -126,16 +130,11 @@ class SetTunables(BaseModel):
     job: str | None = None  # the training the page showed when the request was made
     lr: float | None = None
     it_validation: int | None = None
+    set_parameters: dict[str, Any] = {}  # config path -> new value, null to remove the key
     stop_after_epoch: bool = False
 
 
-class BundleRequest(BaseModel):
-    session: str
-    output: str
-    name: str = ""
-
-
-class ExportRequest(BaseModel):
+class OutputRequest(BaseModel):
     session: str
     output: str
 
@@ -171,13 +170,18 @@ async def _mcp_json(session: str, tool: str, args: dict[str, Any]) -> tuple[bool
         return False, text, {}
 
 
-def _state(session: str) -> dict[str, Any]:
-    """Where this experiment stands: derived by konfai-mcp from the workspace, not remembered here.
-    Studio shares the filesystem with the MCP server, so this is the same answer its tools report."""
+def _jobs(session: str) -> list[dict[str, Any]]:
+    """An experiment's job records, newest first."""
     jobs = sorted(_all_jobs(session), key=_job_created, reverse=True)
     for job in jobs:  # the reading the live feed makes: a dead process is not running, a written log is
         job["status"] = _status_for(job, _runtime_log(job))
-    return state_for(_session_dir(session), jobs, _reg.dataset(session))
+    return jobs
+
+
+def _state(session: str) -> dict[str, Any]:
+    """Where this experiment stands: derived by konfai-mcp from the workspace, not remembered here.
+    Studio shares the filesystem with the MCP server, so this is the same answer its tools report."""
+    return state_for(_session_dir(session), _jobs(session), _reg.dataset(session))
 
 
 def _turn_moves(
@@ -206,7 +210,8 @@ async def chat(req: ChatRequest) -> StreamingResponse:
     """Stream one user turn as Server-Sent Events. Serialised: one turn at a time."""
 
     name = _sane_session(req.session)
-    message = pre_prompt(_state(name), _device_directive(_reg.device(name)), req.message)
+    state = await asyncio.to_thread(_state, name)
+    message = pre_prompt(state, _device_directive(_reg.device(name)), req.message)
 
     async def gen() -> AsyncIterator[str]:
         written: list[dict[str, str]] = []  # the moves the assistant wrote at the end of its reply
@@ -234,6 +239,9 @@ async def chat(req: ChatRequest) -> StreamingResponse:
                     broke = True
                     yield _sse({"type": "error", "message": str(exc)})
                     note_event(parts, {"type": "error", "message": str(exc)})
+                except BaseException:  # the browser left: the client still holds the turn's unread messages
+                    _reg.invalidate(name)
+                    raise
         finally:
             # Recorded even when the browser walks away mid-stream (interrupt, closed tab): the turn
             # happened, and the next browser to open this experiment deserves to see it.
@@ -242,7 +250,7 @@ async def chat(req: ChatRequest) -> StreamingResponse:
         # (not what it said it did. Even a turn that broke ends with a state and a move) including when
         # deriving the state itself raises, or the bar would freeze on the previous turn.
         try:
-            state = _state(name)
+            state = await asyncio.to_thread(_state, name)
             yield _sse({"type": "state", **state})
             yield _sse({"type": "next_prompts", "prompts": _turn_moves(name, written, state, tool_actions)})
         except Exception as exc:
@@ -299,7 +307,7 @@ def _tool_count() -> int:
 
 @app.get("/api/health")
 async def health() -> dict[str, Any]:
-    return {"status": "ok", "agent": "ready", "tools": await asyncio.to_thread(_tool_count)}
+    return {"status": "ok", "tools": await asyncio.to_thread(_tool_count)}
 
 
 @app.get("/api/sessions")
@@ -311,14 +319,16 @@ async def list_sessions() -> dict[str, Any]:
 async def sessions_status() -> dict[str, Any]:
     """Latest job status per experiment, so the rail can colour each dot by its state. Read against the
     run's log like the live feed does, or a dot would contradict the panel it sits next to."""
-    statuses: dict[str, str] = {}
+
+    def status(name: str) -> str:
+        job = _latest_job(name)
+        return _status_for(job, _runtime_log(job)) if job and job.get("status") else ""
+
     # Every session is listed, jobless ones with an empty status: the rail's poll is also how a browser
     # discovers an experiment created elsewhere, and a discovery gated on "has run a job" would hide a
     # freshly created one exactly while the other user is still configuring it.
-    for name in _reg.names():
-        job = _latest_job(name)
-        statuses[name] = _status_for(job, _runtime_log(job)) if job and job.get("status") else ""
-    return {"statuses": statuses}
+    names = _reg.names()  # it takes in new workspaces, so it stays on the loop
+    return {"statuses": await asyncio.to_thread(lambda: {name: status(name) for name in names})}
 
 
 class SessionDataset(BaseModel):
@@ -338,7 +348,6 @@ async def create_session() -> dict[str, Any]:
     """Start a new experiment under a fresh id the LLM titles later. The agent spins up lazily on the
     first message."""
     name = _reg.new_experiment()
-    _reg.register(name)
     return {"sessions": _reg.names(), "current": name, "titles": _reg.titles()}
 
 
@@ -355,20 +364,20 @@ async def rename_session(req: RenameSession) -> dict[str, Any]:
 
 @app.post("/api/sessions/delete")
 async def delete_session(req: DeleteSession) -> dict[str, Any]:
-    """Delete an experiment: forget it and remove its workspace (jobs, checkpoints). Irreversible."""
+    """Delete an experiment: stop its job, forget it and remove its workspace (jobs, checkpoints). Irreversible."""
     removed = await _reg.remove(_sane_session(req.name))
     return {"sessions": _reg.names(), "titles": _reg.titles(), "removed": removed}
 
 
 @app.post("/api/sessions/bundle")
-async def bundle_session(req: BundleRequest) -> dict[str, Any]:
+async def bundle_session(req: OutputRequest) -> dict[str, Any]:
     """Package an experiment as a reusable app into a chosen folder: a direct MCP call, no LLM.
 
     Checkpoints/configs are discovered from the session; name/description default to its title.
     """
     name = _sane_session(req.session)
     title = _reg.title(name)
-    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", req.name or title).strip("_") or name
+    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", title).strip("_") or name
     ok, text = await call_mcp_tool(
         name,
         "package_app_from_session",
@@ -383,7 +392,7 @@ async def bundle_session(req: BundleRequest) -> dict[str, Any]:
 
 
 @app.post("/api/sessions/export")
-async def export_session(req: ExportRequest) -> dict[str, Any]:
+def export_session(req: OutputRequest) -> dict[str, Any]:
     """Export an experiment as a self-contained copy of its workspace (config, code, checkpoints,
     statistics and metrics) minus the input Dataset (the user's data, which lives outside) and the
     Studio/MCP internals. A folder you can archive or share."""
@@ -423,8 +432,11 @@ async def stat(path: str = Query(...)) -> dict[str, bool]:
     return {"exists": p.exists(), "is_dir": p.is_dir()}
 
 
+_LISTED = 500  # the folders, and the files, a listing gives: it counts the others
+
+
 @app.get("/api/browse")
-async def browse(path: str = Query("")) -> dict[str, Any]:
+def browse(path: str = Query("")) -> dict[str, Any]:
     """List a host directory's sub-folders so the UI can pick a dataset.
 
     Read-only, trusted-local: like konfai-mcp's dataset tools, any host path may be listed: the
@@ -445,8 +457,9 @@ async def browse(path: str = Query("")) -> dict[str, Any]:
     return {
         "path": str(root),
         "parent": str(root.parent) if root.parent != root else None,
-        "dirs": dirs[:500],
-        "files": files[:60],
+        "dirs": dirs[:_LISTED],
+        "files": files[:_LISTED],
+        "unlisted": len(dirs[_LISTED:]) + len(files[_LISTED:]),
     }
 
 
@@ -583,8 +596,8 @@ async def get_llm() -> dict[str, Any]:
 async def set_llm(req: LLMChoice) -> dict[str, Any]:
     """Pick a brain and, for the ones that need it, plug in its credentials.
 
-    A live agent captured the old environment at construction, so every one is dropped: the next turn
-    builds its brain from what was just saved rather than from what Studio started with."""
+    A live agent captured the old environment at construction, so every one is rebuilt on its next turn, from
+    what was just saved rather than from what Studio started with. A turn under way ends with the one it has."""
     if req.brain:
         if req.brain not in {b["id"] for b in _brain_catalog()}:
             raise HTTPException(400, "unknown LLM backend")
@@ -605,15 +618,14 @@ async def set_llm(req: LLMChoice) -> dict[str, Any]:
     typed = {field: getattr(req, field).strip() for field in _CREDENTIALS if getattr(req, field) is not None}
     if typed:
         _save_credentials(typed)
-    if req.brain or typed:
-        await _reg.close_agents()
+        _reg.rebuild_agents()
     return _llm_state()
 
 
 @app.get("/api/device")
 async def get_device() -> dict[str, Any]:
-    """Per-experiment compute device map (+ the default a fresh experiment starts from)."""
-    return {"devices": _reg.devices(), "default": _reg.device("")}
+    """Per-experiment compute device map."""
+    return {"devices": _reg.devices()}
 
 
 @app.post("/api/device")
@@ -623,22 +635,9 @@ async def set_device(req: DeviceChoice) -> dict[str, Any]:
     return {"device": _reg.device(name), "devices": _reg.devices()}
 
 
-def _cpu_percent() -> float | None:
-    """Host CPU load since the previous snapshot, averaged over all cores.
-
-    Interval-free, so polling never blocks the thread: psutil reports the load since its own last call,
-    which is exactly the gap between two snapshots. Primed at import below, so the first snapshot a
-    browser asks for already measures against a real baseline instead of reading a flat 0%.
-    """
-    try:
-        import psutil
-    except ImportError:
-        return None
-    return round(psutil.cpu_percent(interval=None), 1)
-
-
-with suppress(ImportError):
-    __import__("psutil").cpu_percent(interval=None)  # start the counter; the first real poll measures from here
+# The load of every core since psutil's own last call, so polling never blocks: this first one starts the counter, or
+# the first snapshot a browser asks for would read a flat 0%.
+psutil.cpu_percent(interval=None)
 
 
 def _gpu_utilisation() -> dict[int, int]:
@@ -694,7 +693,7 @@ def _system_snapshot() -> dict[str, Any]:
     return {
         "gpus": gpus,
         "ram": {"used_gb": ram[0], "total_gb": ram[1]} if ram else None,
-        "cpu_percent": _cpu_percent(),
+        "cpu_percent": psutil.cpu_percent(interval=None),
     }
 
 
@@ -704,7 +703,7 @@ async def system() -> dict[str, Any]:
     return await asyncio.to_thread(_system_snapshot)
 
 
-_STAT_KEYS = ("mean", "std", "min", "max", "median")
+_STAT_KEYS = ("mean", "std", "min", "max", "50pc")
 _EVAL_RUNS_SHOWN = 20
 
 
@@ -713,20 +712,18 @@ def _read_eval_metrics(session: str) -> list[dict[str, Any]]:
 
     Mirrors konfai's evaluator JSON: ``{case, aggregates:{metric:{mean,std,…}}, directions}``. How a
     metric file is read is konfai-mcp's to define, so this borrows its rules rather than restating
-    them: a run's identity, which rows are whole metrics, and which way each one is better. The
-    leaderboard beside this table is that same service, and the two must name and rank a run alike.
+    them: which files are a session's, a run's identity, which rows are whole metrics, and which way
+    each one is better. The leaderboard beside this table is that same service, and the two must
+    name and rank a run alike.
 
     A direction belongs to the criterion, not to the run: it is resolved once per metric, from the
     newest run that declares it, so runs predating a criterion's ``maximize`` flag cannot have the
     same PSNR read "↓" on one card and "↑" on the next.
     """
-    root = _session_dir(session)
-    if not root.is_dir():
-        return []
+    layout = WorkspaceLayout(_workspace_root(), session)
     runs: list[dict[str, Any]] = []
     declared: dict[str, str] = {}
-    files = sorted(root.rglob("Metric_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
-    for path in files[:_EVAL_RUNS_SHOWN]:
+    for path in metric_files(layout)[:_EVAL_RUNS_SHOWN]:
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -749,9 +746,8 @@ def _read_eval_metrics(session: str) -> list[dict[str, Any]]:
         # Per-case scores: transpose {metric: {case: value}} → [{case, values:{metric: value}}] so the UI
         # can navigate every case's numbers alongside the aggregate.
         cases = payload.get("case", {})
-        metric_names = [row["name"] for row in metrics]
         per_case: dict[str, dict[str, float]] = {}
-        for name in metric_names:
+        for name in (row["name"] for row in metrics):
             for case_name, value in (cases.get(name) or {}).items():
                 if isinstance(value, (int, float)):
                     per_case.setdefault(case_name, {})[name] = float(value)
@@ -759,11 +755,9 @@ def _read_eval_metrics(session: str) -> list[dict[str, Any]]:
         split = path.stem.split("_", 1)[1] if "_" in path.stem else path.stem
         runs.append(
             {
-                "run": metric_run_name(path, root),
+                "run": metric_run_name(path, layout.workspace_dir()),
                 "split": split,
                 "metrics": metrics,
-                "cases": len(case_rows),
-                "case_metrics": metric_names,
                 "case_rows": case_rows,
             }
         )
@@ -774,7 +768,7 @@ def _read_eval_metrics(session: str) -> list[dict[str, Any]]:
 
 
 @app.get("/api/evaluations")
-async def evaluations(session: str = Query("default")) -> dict[str, list[dict[str, Any]]]:
+def evaluations(session: str = Query("default")) -> dict[str, list[dict[str, Any]]]:
     return {"runs": _read_eval_metrics(_sane_session(session))}
 
 
@@ -788,56 +782,15 @@ async def leaderboard(session: str = Query("default"), split: str = Query("TRAIN
     return {"ok": True, **payload} if isinstance(payload, dict) else {"ok": True}
 
 
-#: Where a run directory sits, relative to the session root: at the root of an output bucket
-#: (``Statistics/<run>``, ``AppEvaluations/<run>``) or inside an isolated app subtree.
-_RUN_DIR_PATTERNS = ("{run}", "*/{run}", "*/*/{run}")
-
-
-def _run_config_snapshot(session: str, run: str) -> Path | None:
-    """The newest launch-time config snapshot for a run, wherever its kind writes one.
-
-    A run's config sits in the directory that bears its name: ``Statistics/<run>/Config_0.yml`` for a
-    training, ``AppEvaluations/<run>/<app>/Evaluation.yml`` for an app evaluation. Looking under
-    ``Statistics/`` alone answered "no config snapshot" for every run the leaderboard ranks, which is
-    exactly what it offers to compare. So: find the run's directory within three levels of the session
-    root, then take the newest config in it. Jailed: a run with a path separator is refused, and every
-    hit is re-checked against the root."""
-    # The name goes into a glob pattern, so wildcards are refused alongside separators: '*' would
-    # match every run in the session and diff whichever happened to be newest.
-    if not run or any(char in run for char in "/\\*?[]") or ".." in run:
-        return None
-    base = _session_dir(session).resolve()
-    if not base.is_dir():
-        return None
-    run_dirs = [d for pattern in _RUN_DIR_PATTERNS for d in base.glob(pattern.format(run=run)) if d.is_dir()]
-    snaps = [
-        config
-        for run_dir in run_dirs
-        for config in (*run_dir.glob("*.yml"), *run_dir.glob("*/*.yml"))
-        if config.is_file() and _jail(base, str(config.relative_to(base))) is not None
-    ]
-
-    def rank(config: Path) -> tuple[int, float]:
-        """The training's resolved config first, newest otherwise.
-
-        A finished run leaves one config per kind, and its evaluation config is always the newest: taken
-        on mtime alone, two runs were compared on their Evaluation.yml, which holds neither the model nor
-        the losses nor the optimizer, so the panel showed everything except what was changed."""
-        return (1 if config.relative_to(base).parts[0] == "Statistics" else 0, config.stat().st_mtime)
-
-    return max(snaps, key=rank) if snaps else None
-
-
 @app.get("/api/run/config_diff")
 async def run_config_diff(
     session: str = Query("default"), run_a: str = Query(...), run_b: str = Query(...)
 ) -> dict[str, Any]:
-    """A unified diff of two runs' launch-time config snapshots (what actually differs between them: model,
-    losses, optimizer, augmentations, and any live interventions). Reads the on-disk snapshots directly, so it
-    works for every run in the leaderboard, not only ones with a live job record."""
-    name = _sane_session(session)
-    snap_a = _run_config_snapshot(name, run_a)
-    snap_b = _run_config_snapshot(name, run_b)
+    """A unified diff of the configs two runs left in their directories (model, losses, optimizer, augmentations,
+    live interventions), found as konfai-mcp's ``diff_run_configs`` finds them: every run the leaderboard ranks
+    has one, a job record or not."""
+    base = _session_dir(session)
+    snap_a, snap_b = run_config_path(base, run_a), run_config_path(base, run_b)
     if snap_a is None or snap_b is None:
         missing = run_a if snap_a is None else run_b
         return {"ok": False, "detail": f"no config snapshot found for '{missing}'"}
@@ -878,7 +831,7 @@ async def save_config(req: ConfigSave) -> dict[str, bool]:
 
 
 @app.get("/api/experiment/ls")
-async def experiment_ls(session: str = Query("default"), path: str = Query("")) -> dict[str, Any]:
+def experiment_ls(session: str = Query("default"), path: str = Query("")) -> dict[str, Any]:
     """List one directory of the experiment workspace (lazy tree). Read-only, jailed."""
     target = _session_path(session, path)
     if not target.is_dir():
@@ -896,14 +849,19 @@ async def experiment_ls(session: str = Query("default"), path: str = Query("")) 
                 files.append({"name": entry.name, "size": entry.stat().st_size})
             except OSError:
                 continue
-    return {"root": str(_session_path(session, "")), "dirs": dirs[:200], "files": files[:200]}
+    return {
+        "root": str(_session_path(session, "")),
+        "dirs": dirs[:_LISTED],
+        "files": files[:_LISTED],
+        "unlisted": len(dirs[_LISTED:]) + len(files[_LISTED:]),
+    }
 
 
 _FILE_VIEW_CAP = 400_000  # bytes shown in the experiment file viewer
 
 
 @app.get("/api/experiment/file")
-async def experiment_file(session: str = Query("default"), path: str = Query(...)) -> dict[str, Any]:
+def experiment_file(session: str = Query("default"), path: str = Query(...)) -> dict[str, Any]:
     """Read one workspace file as text for the experiment viewer. A file over the cap shows its **tail**
     (the latest lines: what matters for a long training log), not a truncated head; such a file is
     read-only. Small files are returned whole and YAML stays editable."""
@@ -924,42 +882,34 @@ async def experiment_file(session: str = Query("default"), path: str = Query(...
     return {"name": path, "content": content, "editable": target.suffix.lower() in {".yml", ".yaml"}}
 
 
-def _experiment_info(session: str) -> dict[str, Any]:
+def _experiment_info(session: str, jobs: list[dict[str, Any]]) -> dict[str, Any]:
     """What an experiment contains: drives the UI's overview and greys out impossible actions."""
     root = _session_dir(session)
     if not root.is_dir():
-        return {"checkpoints": [], "predictions": [], "jobs": [], "bundlable": False, "exportable": False}
+        return {"checkpoints": [], "predictions": [], "jobs": [], "bundlable": False}
     # "**/Checkpoints" / "**/Predictions" so isolated app outputs (<app_output>-<hash>/…) count too.
     checkpoints = sorted(p.relative_to(root).as_posix() for p in root.glob("**/Checkpoints/**/*.pt"))
     predictions = sorted(
         {p.name for pred in root.glob("**/Predictions") if pred.is_dir() for p in pred.iterdir() if p.is_dir()}
     )
-    jobs = [
-        {
-            "run": payload.get("run_name"),
-            "kind": payload.get("kind"),
-            "status": _status_for(payload, _runtime_log(payload)),
-        }
-        for payload in sorted(_all_jobs(session), key=_job_created, reverse=True)[:10]
-    ]
     return {
-        "checkpoints": checkpoints[:50],
-        "predictions": predictions[:50],
-        "jobs": jobs,
+        "checkpoints": checkpoints,
+        "predictions": predictions,
+        "jobs": [{"run": job.get("run_name"), "kind": job.get("kind"), "status": job["status"]} for job in jobs],
         "bundlable": bool(checkpoints),
-        "exportable": any(j.get("run") for j in jobs),
     }
 
 
 @app.get("/api/experiment")
-async def experiment(session: str = Query("default")) -> dict[str, Any]:
+def experiment(session: str = Query("default")) -> dict[str, Any]:
     """What the experiment holds, plus where it stands and the moves open from there, so a page reload
     comes back with the same next actions instead of an empty bar. The moves are the ones a turn would
     offer: the assistant's own while they still describe this state, the derived ones otherwise."""
     name = _sane_session(session)
-    state = _state(name)
+    jobs = _jobs(name)
+    state = state_for(_session_dir(name), jobs, _reg.dataset(name))
     return {
-        **_experiment_info(name),
+        **_experiment_info(name, jobs),
         "dataset": _reg.dataset(name),
         "workflow": state,
         "moves": _turn_moves(name, [], state, None),
@@ -1070,9 +1020,12 @@ async def app_picture(ref: str = Query(...), name: str = Query("preview")) -> Fi
             get_app_repository_info,
             get_downloaded_apps_on_hf_repo,
         )
+        from konfai_apps.presets import split_preset
     except ImportError as exc:  # pragma: no cover - konfai-apps not installed
         raise HTTPException(503, "konfai-apps is not installed") from exc
     try:
+        # Without its preset, which would import the app's model code to check it: every preset has the app's pictures.
+        ref = split_preset(ref)[0]
         resolved: str | None = ref
         repo, _, app_name = ref.partition(":")
         if ref.count(":") == 1 and "/" in repo and not Path(ref).expanduser().exists():
@@ -1084,73 +1037,6 @@ async def app_picture(ref: str = Query(...), name: str = Query("preview")) -> Fi
     if picture is None or not picture.is_file():
         raise HTTPException(404, f"app '{ref}' has no {name}")
     return FileResponse(picture)
-
-
-#: The in-browser build of an app: the ``web/`` folder beside the apps of its repository, whose ``catalog.json``
-#: names, per app, its configs, its KonfAI Edge programs, their ``.bpk`` weights and the engine that runs them.
-_NO_WEB = "This app has no in-browser build yet: its repository has no web/ folder (they will be published later)."
-
-
-def _app_web_file(ref: str, path: str) -> Path:
-    """The file ``web/<path>`` of the repository holding app ``ref``, without importing the app's ``.py``.
-
-    ``path`` must stay inside ``web/``: no absolute path, backslash, empty, ``.`` or ``..`` part. 404 when the
-    repository has no such file, which for ``catalog.json`` means it has no in-browser build.
-    """
-    if "\\" in path or any(part in ("", ".", "..") for part in path.split("/")):
-        raise HTTPException(400, f"'{path}' is not a path inside the app's web/ folder")
-    try:
-        from huggingface_hub import hf_hub_download
-        from huggingface_hub.errors import HfHubHTTPError
-        from konfai_apps.app_repository import (
-            AppRepositoryError,
-            LocalAppRepositoryFromDirectory,
-            LocalAppRepositoryFromHF,
-            get_app_repository_info,
-            split_repo_reference,
-        )
-    except ImportError as exc:  # pragma: no cover - konfai-apps not installed
-        raise HTTPException(503, "konfai-apps is not installed") from exc
-    missing = _NO_WEB if path == "catalog.json" else f"the app's web/ folder has no '{path}'"
-    try:
-        repo = get_app_repository_info(ref, force_update=False)
-        if isinstance(repo, LocalAppRepositoryFromDirectory):
-            root = (repo._app_directory / "web").resolve()
-            target = (root / path).resolve()
-            if not target.is_relative_to(root):
-                raise HTTPException(400, f"'{path}' is not a path inside the app's web/ folder")
-        elif isinstance(repo, LocalAppRepositoryFromHF):
-            repo_id, revision = split_repo_reference(repo._repo_id)
-            target = Path(hf_hub_download(repo_id=repo_id, filename=f"web/{path}", revision=revision))  # nosec B615
-        else:  # a remote server's app holds no files to hand over
-            raise HTTPException(404, _NO_WEB)
-    except (AppRepositoryError, HfHubHTTPError, OSError, KeyError, ValueError) as exc:
-        raise HTTPException(404, missing) from exc
-    if not target.is_file():
-        raise HTTPException(404, missing)
-    return target
-
-
-@app.get("/api/apps/web")
-def app_web(ref: str = Query(...)) -> dict[str, Any]:
-    """The entry of app ``ref`` in its repository's ``web/catalog.json``: what the in-tab deployment loads.
-
-    Plain ``def``: a Hub download runs in the threadpool, not on the event loop.
-    """
-    catalog = json.loads(_app_web_file(ref, "catalog.json").read_text(encoding="utf-8"))
-    name = Path(ref).name if Path(ref).expanduser().exists() else ref.rpartition(":")[2]
-    if catalog.get("format") != 1:
-        raise HTTPException(404, f"web/catalog.json is format {catalog.get('format')!r}; Studio reads format 1")
-    for entry in catalog.get("apps") or []:
-        if entry.get("name") == name:
-            return entry
-    raise HTTPException(404, f"web/catalog.json lists no app '{name}'")
-
-
-@app.get("/api/apps/web/file")
-def app_web_file(ref: str = Query(...), path: str = Query(...)) -> FileResponse:
-    """A file of app ``ref``'s ``web/`` folder (engine, program, weights), served to run it in the tab."""
-    return FileResponse(_app_web_file(ref, path))
 
 
 async def _apps_after(session: str, action: str, ref: str) -> dict[str, Any]:
@@ -1212,11 +1098,29 @@ async def request_validation(req: CancelJob) -> dict[str, Any]:
     return await _mcp_detail(name, "control_training", {"job_id": job_id, "validate_now": True})
 
 
+@app.get("/api/job/settings")
+async def job_settings(session: str = Query("default"), job: str | None = Query(None)) -> dict[str, Any]:
+    """What a live request may set in the training under way, by config path, and the criteria it may add."""
+    name = _sane_session(session)
+    job_id, error = _require_train_job(name, job)
+    if error is not None:
+        return error
+    (ok, _, state), (_, _, known) = await asyncio.gather(
+        _mcp_json(name, "control_training", {"job_id": job_id}),
+        _mcp_json(name, "list_components", {"kind": "criterion"}),
+    )
+    return {
+        "ok": ok,
+        "settings": state.get("settings", {}),
+        "criteria": [component["name"] for component in known.get("components", [])],
+    }
+
+
 @app.post("/api/job/tunables")
 async def set_tunables(req: SetTunables) -> dict[str, Any]:
-    """Change a running training's lr / it_validation mid-run, or end it after the epoch under way: proxies
-    konfai-mcp's ``control_training``, which drops a jailed control file. The trainer answers the request at its
-    next poll boundary with a line of its log, which the live feed carries as a ``control`` event."""
+    """Change a running training's lr, it_validation or losses mid-run, or end it after the epoch under way: proxies
+    konfai-mcp's ``control_training``, which drops a jailed control file. The trainer answers the request with a
+    line of its log, which the live feed carries as a ``control`` event."""
     name = _sane_session(req.session)
     job_id, error = _require_train_job(name, req.job)
     if error is not None:
@@ -1265,10 +1169,6 @@ async def logo() -> FileResponse:
     return FileResponse(WEB_DIR / "konfai-logo.png")
 
 
-# Volume image formats NiiVue reads client-side (NIfTI / MHA and their compressed forms).
-_VOLUME_SUFFIXES = {".nii", ".nii.gz", ".mha", ".mhd", ".nrrd", ".gz"}
-
-
 def _volume_path(path: str) -> Path:
     """A readable volume at ``path``, or the refusal saying why not.
 
@@ -1277,13 +1177,13 @@ def _volume_path(path: str) -> Path:
     volume = Path(path).expanduser()
     if not volume.is_file():
         raise HTTPException(404, f"volume not found: {path}")
-    if volume.suffix.lower() not in _VOLUME_SUFFIXES:
+    if not volume.name.lower().endswith(VOLUME_EXTENSIONS):
         raise HTTPException(415, f"unsupported volume type: {volume.suffix}")
     return volume
 
 
 @app.get("/files/volume")
-async def volume(path: str = Query(..., description="Absolute host path of the volume to stream")) -> FileResponse:
+async def volume(path: str = Query(..., description="Absolute host path of the volume to stream")) -> Response:
     """Stream a medical volume to the browser (NiiVue) with HTTP range support.
 
     Trusted-local deployment only: like konfai-mcp's dataset tools, volumes may live anywhere
@@ -1291,7 +1191,25 @@ async def volume(path: str = Query(..., description="Absolute host path of the v
     FileResponse honours the ``Range`` header, so NiiVue can fetch a large volume in chunks.
     """
     found = _volume_path(path)
-    return FileResponse(str(found), media_type="application/octet-stream", filename=found.name)
+    with found.open("rb") as file:  # a MetaImage header is text, and ElementDataFile is its last field
+        header, _, last = file.read(1 << 16).partition(b"ElementDataFile")
+    name = last.partition(b"\n")[0].decode("latin-1").strip(" =\t\r")
+    if found.suffix.lower() not in (".mhd", ".mha") or name in ("", "LOCAL"):
+        return FileResponse(str(found), media_type="application/octet-stream", filename=found.name)
+    # The viewer reads one file: the header, then the pixels it names. A header may name any file of the host,
+    # so only a pixel file beside it is read.
+    pixels = found.with_name(name) if re.fullmatch(r"[^/\\%]+\.z?raw", name, re.IGNORECASE) else None
+    if pixels is None or not pixels.is_file():
+        raise HTTPException(415, f"{found.name} must name one .raw or .zraw file of its own folder, not {name}")
+    if re.search(rb"HeaderSize\s*=\s*-?[1-9]", header):
+        raise HTTPException(415, f"{found.name} skips the start of {name} (HeaderSize), which the viewer does not")
+
+    def joined() -> Iterator[bytes]:
+        yield header + b"ElementDataFile = LOCAL\n"
+        with pixels.open("rb") as file:
+            yield from iter(lambda: file.read(1 << 20), b"")
+
+    return StreamingResponse(joined(), media_type="application/octet-stream")
 
 
 # ---------------------------------------------------------------- KonfAI Scout (visual inspection reports)
@@ -1305,40 +1223,18 @@ def _scout_root(session: str) -> Path:
 
 
 def _scout_report_dir(session: str, name: str) -> Path:
-    """A report of the session, by name, inside ``Scout/``: nothing outside it is reachable."""
-    root = _scout_root(session)
-    folder = _jail(root, name) if name else None
-    if folder is None or folder == root.resolve() or not (folder / "report.json").is_file():
-        raise HTTPException(404, f"no Scout report named {name!r} in this session")
-    return folder
-
-
-def _scout_summary(path: Path) -> dict[str, Any] | None:
+    """A report of the session, by name: one konfai-mcp does not find there is a 404."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    conclusion = data.get("conclusion") or {}
-    case = data.get("case") or {}
-    return {
-        "name": path.parent.name,
-        "task": case.get("task"),
-        "case": case.get("name"),
-        "verdict": conclusion.get("verdict"),
-        "confidence": conclusion.get("confidence"),
-        "observations": len(data.get("observations") or []),
-        "created_at": data.get("created_at"),
-        "mode": (data.get("config") or {}).get("mode"),
-        "model": (data.get("provider") or {}).get("model"),
-        "error": data.get("error"),
-    }
+        return report_dir(_scout_root(session), name)
+    except ValueError:
+        raise HTTPException(404, f"no Scout report named {name!r} in this session") from None
 
 
 @app.get("/api/scout/reports")
 async def scout_reports(session: str = Query("default")) -> dict[str, Any]:
     """The session's Scout inspections, newest first."""
     root = _scout_root(_sane_session(session))
-    found = [_scout_summary(path) for path in root.glob("*/report.json")] if root.is_dir() else []
+    found = [report_summary(path) for path in root.glob("*/report.json")] if root.is_dir() else []
     reports = sorted((r for r in found if r), key=lambda r: str(r.get("created_at") or ""), reverse=True)
     return {"reports": reports}
 
@@ -1347,36 +1243,17 @@ async def scout_reports(session: str = Query("default")) -> dict[str, Any]:
 async def scout_report(session: str = Query("default"), name: str = Query(...)) -> dict[str, Any]:
     """One report, without its images: the observations carry their boxes in mm, the case its image path so the
     viewer can open it and go to an observation."""
-    folder = _scout_report_dir(_sane_session(session), name)
-    data = json.loads((folder / "report.json").read_text(encoding="utf-8"))
-    case = data.get("case") or {}
-    inputs = case.get("inputs") or {}
-    image = (inputs.get(_SCOUT_IMAGE_ROLE.get(str(case.get("task")), "")) or {}).get("path")
+    report = read_report(_scout_report_dir(_sane_session(session), name))
+    case = report.pop("case")
     return {
-        "name": name,
+        **report,
         "task": case.get("task"),
         "case": case.get("name"),
-        "image": image,
+        "image": case["inputs"].get(_SCOUT_IMAGE_ROLE.get(str(case.get("task")), "")),
         "truth_available": case.get("truth_available"),
-        "conclusion": data.get("conclusion"),
-        "observations": data.get("observations") or [],
-        "measurements": data.get("measurements") or [],
-        "views": len(data.get("views") or []),
         # what each evidence image shows, so a caption can say it without the image: the picture itself is
         # /api/scout/evidence
-        "views_meta": [
-            {key: view.get(key) for key in ("id", "kind", "plane", "index", "position_mm", "mode", "sent", "size_px")}
-            for view in data.get("views") or []
-        ],
-        "usage": data.get("usage"),
-        "budget": data.get("budget"),
-        "error": data.get("error"),
-        "provider": data.get("provider"),
-        "mode": (data.get("config") or {}).get("mode"),
-        "created_at": data.get("created_at"),
-        "duration_s": data.get("duration_s"),
-        "second_reading": data.get("second_reading"),
-        "report_md": str(folder / "report.md"),
+        "views_meta": report["views"],
     }
 
 
@@ -1417,7 +1294,7 @@ def _slicer_exec(code: str) -> bool:
         with urllib.request.urlopen(request, timeout=3) as response:  # nosec B310 - a fixed http://127.0.0.1 URL
             response.read()
         return True
-    except (OSError, urllib.error.URLError):
+    except OSError:
         return False
 
 

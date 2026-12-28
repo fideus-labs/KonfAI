@@ -43,6 +43,7 @@ from konfai.data.transform.ensemble import Variance as Variance
 from konfai.data.transform.intensity import CaseStatistic as CaseStatistic
 from konfai.data.transform.intensity import Clip as Clip
 from konfai.data.transform.intensity import Fill as Fill
+from konfai.data.transform.intensity import Gaussian as Gaussian
 from konfai.data.transform.intensity import HistogramMatching as HistogramMatching
 from konfai.data.transform.intensity import Normalize as Normalize
 from konfai.data.transform.intensity import Standardize as Standardize
@@ -53,10 +54,12 @@ from konfai.data.transform.io import Save as Save
 from konfai.data.transform.io import Write as Write
 from konfai.data.transform.labels import Argmax as Argmax
 from konfai.data.transform.labels import Dilate as Dilate
+from konfai.data.transform.labels import FillHoles as FillHoles
 from konfai.data.transform.labels import FlatLabel as FlatLabel
 from konfai.data.transform.labels import KeepLabels as KeepLabels
 from konfai.data.transform.labels import KeepLargestComponent as KeepLargestComponent
 from konfai.data.transform.labels import Mask as Mask
+from konfai.data.transform.labels import Mean as Mean
 from konfai.data.transform.labels import MergeLabels as MergeLabels
 from konfai.data.transform.labels import OneHot as OneHot
 from konfai.data.transform.labels import Otsu as Otsu
@@ -91,10 +94,12 @@ __all__ = [
     "DrawPrompts",
     "Expand",
     "Fill",
+    "FillHoles",
     "FlatLabel",
     "Flatten",
     "Flip",
     "Foreign",
+    "Gaussian",
     "Gradient",
     "HistogramMatching",
     "InferenceStack",
@@ -103,6 +108,7 @@ __all__ = [
     "LocalityKind",
     "Magnitude",
     "Mask",
+    "Mean",
     "MergeLabels",
     "Norm",
     "Normalize",

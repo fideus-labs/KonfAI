@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import copy
 import functools
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -123,8 +124,10 @@ def record_region(attributes: Attribute, shape: Sequence[int], slices: tuple[sli
     pushed on top, and its spacing where a step scales it, as the SimpleITK backend records one.
 
     A record without image geometry, or a selection that is not one slice per axis of ``shape``, is
-    handed back as it is.
+    handed back as it is, but for the kinds of a point set (``Labels``), which follow its rows.
     """
+    if "Labels" in attributes and slices and not is_an_image(attributes):  # an image's own key is text of any form
+        attributes["Labels"] = json.dumps(json.loads(attributes["Labels"])[slices[0]])
     if (
         not is_an_image(attributes)
         or len(slices) != len(shape)
@@ -173,16 +176,21 @@ class Attribute(dict[str, Any]):
     def _count_key(self, key: str) -> int:
         return sum(1 for k in super().keys() if Attribute._is_stack_member(k, key))
 
-    def __getitem__(self, key: str) -> Any:
+    def _newest(self, key: str) -> str:
+        """The stored key of the last value pushed under ``key``."""
         i = self._count_key(key)
         if i > 0 and f"{key}_{i - 1}" in super().keys():
-            return str(super().__getitem__(f"{key}_{i - 1}"))
+            return f"{key}_{i - 1}"
         if key in super().keys():
-            return str(super().__getitem__(key))
+            return key
         raise DatasetManagerError(
             f"'{key}' is not in the case's attributes.",
-            "A stage reads a statistic an earlier one records: check the chain's order.",
+            "A stage reads what an earlier one records: check the chain's order, and that a Save between the two writes"
+            " a format that keeps attributes (mha, h5 or omezarr).",
         )
+
+    def __getitem__(self, key: str) -> Any:
+        return str(super().__getitem__(self._newest(key)))
 
     def __setitem__(self, key: str, value: Any) -> None:
         result = _attribute_text(value)
@@ -192,15 +200,7 @@ class Attribute(dict[str, Any]):
             super().__setitem__(key, result)
 
     def pop(self, key: str, default: Any = None) -> Any:
-        i = self._count_key(key)
-        if i > 0 and f"{key}_{i - 1}" in super().keys():
-            return super().pop(f"{key}_{i - 1}")
-        if key in super().keys():
-            return super().pop(key)
-        raise DatasetManagerError(
-            f"'{key}' is not in the case's attributes.",
-            "A stage reads a statistic an earlier one records: check the chain's order.",
-        )
+        return super().pop(self._newest(key))
 
     @staticmethod
     def _parse_array(text: str) -> np.ndarray:
@@ -344,15 +344,12 @@ def drop_native_form(attributes: Attribute) -> None:
 
 
 def as_affine(transform: sitk.Transform) -> sitk.AffineTransform:
-    """A linear transform (a leaf of any parameterisation, or a composite of them) as the one
+    """A linear transform (a leaf of any parameterization, or a composite of them) as the one
     ``AffineTransform`` it is: the same world map, matrix and translation."""
     from konfai.utils.ITK import _linear_map
 
     linear = _linear_map(transform)
-    affine = sitk.AffineTransform(int(transform.GetDimension()))
-    affine.SetMatrix(linear.matrix.ravel().tolist())
-    affine.SetTranslation(linear.translation.tolist())
-    return affine
+    return sitk.AffineTransform(linear.matrix.ravel().tolist(), linear.translation.tolist())
 
 
 def affine_to_attribute(transform: sitk.Transform) -> np.ndarray:
@@ -374,10 +371,7 @@ def affine_from_attributes(attributes: Attribute) -> sitk.AffineTransform:
         )
     rank = 3 if len(values) == 12 else 2
     matrix = values.reshape(rank, rank + 1)
-    affine = sitk.AffineTransform(rank)
-    affine.SetMatrix(matrix[:, :rank].ravel().tolist())
-    affine.SetTranslation(matrix[:, rank].tolist())
-    return affine
+    return sitk.AffineTransform(matrix[:, :rank].ravel().tolist(), matrix[:, rank].tolist())
 
 
 def push_geometry(attributes: Attribute, key: str, value: Any) -> None:
@@ -392,17 +386,30 @@ def push_geometry(attributes: Attribute, key: str, value: Any) -> None:
     attributes[key] = value
 
 
+def header_metadata(header: Any) -> Attribute:
+    """The metadata of an image, or of a file reader whose information is read, without its geometry.
+
+    ``ITK_*`` keys are the reader's own bookkeeping, not the volume's metadata."""
+    attributes = Attribute()
+    for k in header.GetMetaDataKeys():
+        if not k.startswith("ITK_"):
+            attributes[k] = header.GetMetaData(k)
+    return attributes
+
+
+def header_attributes(header: Any) -> Attribute:
+    """The record of an image, or of a file reader whose information is read: its metadata, then its
+    geometry as the stack's latest version."""
+    attributes = header_metadata(header)
+    push_geometry(attributes, "Origin", np.asarray(header.GetOrigin()))
+    push_geometry(attributes, "Spacing", np.asarray(header.GetSpacing()))
+    push_geometry(attributes, "Direction", np.asarray(header.GetDirection()))
+    return attributes
+
+
 def image_to_data(image: sitk.Image) -> tuple[np.ndarray, Attribute]:
     """Convert a SimpleITK image into a channel-first NumPy array and attributes."""
-    attributes = Attribute()
-    for k in image.GetMetaDataKeys():
-        # ``ITK_*`` keys are the reader's own bookkeeping, not the volume's metadata.
-        if not k.startswith("ITK_"):
-            attributes[k] = image.GetMetaData(k)
-    # After the metadata import: the header's geometry lands as the stack's latest version.
-    push_geometry(attributes, "Origin", np.asarray(image.GetOrigin()))
-    push_geometry(attributes, "Spacing", np.asarray(image.GetSpacing()))
-    push_geometry(attributes, "Direction", np.asarray(image.GetDirection()))
+    attributes = header_attributes(image)
     if image.GetNumberOfComponentsPerPixel() == 1:
         return np.expand_dims(sitk.GetArrayFromImage(image), 0), attributes
     # One contiguous channel-first copy off ITK's interleaved buffer. np.array and not
@@ -412,7 +419,7 @@ def image_to_data(image: sitk.Image) -> tuple[np.ndarray, Attribute]:
 
 def _same_values(recorded: np.ndarray, level: np.ndarray) -> bool:
     """Whether a sidecar value is the level's own, up to single precision: the rounding of a unit conversion
-    or of a header that stores float32, far below a voxel's move at any coordinate."""
+    or of a header that stores float32, far below a pixel's move at any coordinate."""
     return recorded.shape == level.shape and np.array_equal(recorded.astype(np.float32), level.astype(np.float32))
 
 
@@ -424,7 +431,7 @@ def ome_zarr_attributes(metadata: dict[str, Any]) -> Attribute:
     the geometry stack beneath that grid, as the writer left them; the grid is pushed on top, so the
     stack reads back as it was written.
 
-    Spacing and Origin come out in MILLIMETRES, whatever the store declares: they are handed to
+    Spacing and Origin come out in MILLIMETERS, whatever the store declares: they are handed to
     SimpleITK, written into NIfTI headers and composed with other volumes' frames, none of which
     carries a unit. The store's own unit is kept under ``OMEUnits`` so that writing the geometry
     back out restores it. A store that declares no unit is taken at its numbers, as before.
@@ -474,8 +481,6 @@ def _encode_transform_leaves(transform: sitk.Transform, name: str, attributes: A
     into ``attributes`` (``{i}:Transform`` / ``{i}:FixedParameters``) and return the leaves'
     parameters, one row per leaf in application order, the shorter rows padded with NaN. A linear leaf the codec has
     no tag for (a translation, a versor, a similarity) is stored as the affine map it is, exactly."""
-    from konfai.utils.ITK import _linear_map
-
     datas: list[np.ndarray] = []
     for i, leaf in enumerate(_flatten_transforms(transform)):
         rank = leaf.GetDimension()
@@ -483,8 +488,7 @@ def _encode_transform_leaves(transform: sitk.Transform, name: str, attributes: A
         if type_tag not in _transform_codec():
             if not leaf.IsLinear():
                 raise DatasetManagerError(f"Unsupported transform type '{type(leaf).__name__}' for entry '{name}'.")
-            linear = _linear_map(leaf)
-            leaf = sitk.AffineTransform(linear.matrix.ravel().tolist(), linear.translation.tolist())
+            leaf = as_affine(leaf)
             type_tag = f"AffineTransform_double_{rank}_{rank}"
         attributes[f"{i}:Transform"] = type_tag
         attributes[f"{i}:FixedParameters"] = leaf.GetFixedParameters()
@@ -519,16 +523,10 @@ def data_to_transform(data: np.ndarray, attributes: Attribute, name: str) -> sit
 
 def get_infos(filename: str | Path) -> tuple[list[int], Attribute]:
     """Read shape and metadata from an image file without loading its full pixel data."""
-    attributes = Attribute()
     file_reader = sitk.ImageFileReader()
     file_reader.SetFileName(str(filename))
     file_reader.ReadImageInformation()
-    attributes["Origin"] = np.asarray(file_reader.GetOrigin())
-    attributes["Spacing"] = np.asarray(file_reader.GetSpacing())
-    attributes["Direction"] = np.asarray(file_reader.GetDirection())
-    for k in file_reader.GetMetaDataKeys():
-        attributes[k] = file_reader.GetMetaData(k)
     # SimpleITK GetSize() is (x, y, [z], ...); KonfAI arrays are [C, (Z), Y, X]: reversed for every rank.
     size = list(reversed(file_reader.GetSize()))
     size = [file_reader.GetNumberOfComponents(), *size]
-    return size, attributes
+    return size, header_attributes(file_reader)

@@ -34,7 +34,7 @@ def test_a_region_dice_is_konfais_dice_of_the_crop(fixtures, tmp_path):
     lo, hi = tuple(w.start for w in window), tuple(w.stop for w in window)
     pred = case.volume("prediction").region(lo, hi)
     truth = case.volume("truth").region(lo, hi)
-    with pytest.raises(EvaluationError, match="no voxel"):
+    with pytest.raises(EvaluationError, match="no pixel"):
         evaluator.measure(box_from_dict({"min": [900, 900, 900], "max": [901, 901, 901]}))
     for label in (1, 2):
         key = f"PRED:TRUTH:Dice:{label}"
@@ -99,7 +99,7 @@ def test_a_thin_box_drops_ssim_and_an_unknown_metric_names_the_criteria(fixtures
     )
     measurement = evaluator.measure(thin)
     assert "SYN:TARGET:MAE" in measurement.values and not any("SSIM" in k for k in measurement.values)
-    assert measurement.request["dropped"] == ["SSIM: the box is thinner than its 7-voxel window"]
+    assert measurement.request["dropped"] == ["SSIM: the box is thinner than its 7-pixel window"]
     with pytest.raises(EvaluationError, match="criterion names, for this case: MAE, ME, PSNR, SSIM"):
         evaluator.measure(whole, ["SYN:TARGET:Dice"])
     assert "SYN:TARGET:MAE" in evaluator.measure(whole, ["SYN:TARGET:MAE"]).values

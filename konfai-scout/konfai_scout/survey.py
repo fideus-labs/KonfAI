@@ -12,13 +12,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 
 import numpy as np
 from konfai.utils.ITK import field_jacobian_determinant
 from scipy import ndimage
 
 from .case import Volume
+from .measure import fits
 from .planes import PLANES, box_to_dict, plane_axis
 from .views import Renderer
 
@@ -36,6 +37,7 @@ SLIP = 1.5  # voxels: an error at a strong edge of the target counts once a slip
 STEP_MM = 0.9  # a label's outline shifting this far sideways from slice to slice, one way then the other, is a lead
 ALTERNATES = 0.7  # ... when the shift changes side this often
 _FULL = np.ones((3, 3, 3), dtype=bool)
+_CROSS = ndimage.generate_binary_structure(3, 1)
 
 
 @dataclass
@@ -44,20 +46,22 @@ class Lead:
     kind: str
     box_mm: dict[str, list[float]]
     reason: str
-
-    def to_dict(self) -> dict[str, object]:
-        return asdict(self)
+    label: int | None = None  # the label a disagreement with the reference is about
 
 
-Found = tuple[str, tuple[slice, ...], str]  # kind, region (array order), reason
+#: Kind, region (array order), reason, and the label of a disagreement.
+Found = tuple[str, tuple[slice, ...], str] | tuple[str, tuple[slice, ...], str, int]
 
 
 def survey(renderer: Renderer) -> list[Lead]:
+    held = {"registration": 10, "synthesis": 20}.get(renderer.case.task, 0)  # a segmentation is read label by label
+    if not fits(renderer.grid.size_zyx, held):
+        raise SurveySkipped("a map of the whole image takes more memory than there is")
     find = {"segmentation": _segmentation, "registration": _registration, "synthesis": _synthesis}
     found = find[renderer.case.task](renderer)[:MAX_LEADS]
     return [
-        Lead(f"l{n:02d}", kind, box_to_dict(renderer.grid.world_box(region)), reason)
-        for n, (kind, region, reason) in enumerate(found, start=1)
+        Lead(f"l{n:02d}", kind, box_to_dict(renderer.grid.world_box(region)), *why)
+        for n, (kind, region, *why) in enumerate(found, start=1)
     ]
 
 
@@ -97,9 +101,9 @@ def _inner(lo: tuple, hi: tuple, olo: tuple) -> tuple[slice, ...]:
 
 
 def _edges(image: np.ndarray, spacing_zyx: np.ndarray) -> np.ndarray:
-    """Edge strength: the gradient magnitude, per millimetre, of the image smoothed over one voxel."""
+    """Edge strength: the gradient magnitude, per millimetre, of the image smoothed over one pixel."""
     smooth = ndimage.gaussian_filter(image.astype(np.float32), 1.0)
-    return np.sqrt(sum(g**2 for g in np.gradient(smooth, *spacing_zyx)))
+    return np.sqrt(sum(np.gradient(smooth, s, axis=a) ** 2 for a, s in enumerate(spacing_zyx) if smooth.shape[a] > 1))
 
 
 def _shift(a: np.ndarray, b: np.ndarray, spacing_zyx: np.ndarray) -> tuple[float, float]:
@@ -125,13 +129,22 @@ def _shift(a: np.ndarray, b: np.ndarray, spacing_zyx: np.ndarray) -> tuple[float
 
 
 def _clusters(mask: np.ndarray, minimum: int) -> list[tuple[int, tuple[slice, ...]]]:
-    """Connected clusters of at least ``minimum`` voxels, largest first, with their array windows."""
-    labelled, count = ndimage.label(mask, structure=_FULL)
-    if count == 0:
+    """Connected clusters of at least ``minimum`` pixels, largest first, with their array windows."""
+    if not mask.any():
         return []
-    sizes = np.bincount(labelled.ravel())[1:]
+    labelled, count = ndimage.label(mask, structure=_FULL)
+    sizes = np.bincount(labelled[mask])[1:]
     windows = ndimage.find_objects(labelled)
     return sorted(((int(sizes[i]), windows[i]) for i in range(count) if sizes[i] >= minimum), key=lambda c: -c[0])
+
+
+def _within(structure: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """A neighbourhood without the axes the image is one pixel thick along: nothing lies outside it there."""
+    return structure[tuple(slice(1, 2) if n == 1 else slice(None) for n in mask.shape)]
+
+
+def _surface(mask: np.ndarray) -> np.ndarray:
+    return mask & ~ndimage.binary_erosion(mask, structure=_within(_CROSS, mask))
 
 
 def _zyx(values: object) -> tuple[int, int, int]:
@@ -288,7 +301,7 @@ def _edgeless(image: np.ndarray, mask: np.ndarray, spacing_zyx: np.ndarray, name
     """Stretches of the label's boundary where the image has almost no edge: a cut through a homogeneous lesion, a
     hole, a leak into tissue that does not differ, a component on nothing. Each says how much the label differs from
     what lies just outside it there, against the same along its whole border."""
-    surface = mask & ~ndimage.binary_erosion(mask)
+    surface = _surface(mask)
     if surface.sum() < 30:
         return []
     edges = _edges(image, spacing_zyx)
@@ -330,7 +343,7 @@ def _offset_border(
     six shells inside and six outside (each a millimetre thick, or a voxel), the image's in-plane edge peaks where
     the structure ends: a lead when that is ``OFF_MM`` off the border. Silent where no edge stands out, or none
     within reach."""
-    if (mask & ~ndimage.binary_erosion(mask)).sum() < 30:
+    if _surface(mask).sum() < 30:
         return []
     voxel = float(spacing_zyx[1:].mean())
     width = max(1.0, voxel)
@@ -413,27 +426,31 @@ def _disagreement(
     prediction: np.ndarray, truth: np.ndarray, names: dict[int, str], spacing_zyx: np.ndarray
 ) -> list[Found]:
     """Where the result and its reference disagree, deepest first. Two right contours of one structure differ by a
-    voxel or so along its border: a sheet with no depth, which an opening removes. What is left, a region several
-    voxels deep, is where one of the two is wrong; the sheets come after, largest first."""
+    pixel or so along its border: a sheet with no depth, which an opening removes. What is left, a region several
+    pixels deep, is where one of the two is wrong; the sheets come after, largest first."""
     out: list[tuple[int, int, Found]] = []
     least = max(10, int(20.0 / float(np.prod(spacing_zyx))))  # 20 mm^3: a hole in a large organ counts
-    for label in (int(v) for v in np.union1d(np.unique(prediction), np.unique(truth)) if v != 0):
-        name = names.get(label, f"label {label}")
-        for kind, mask, what in (
-            ("result_only", (prediction == label) & (truth != label), "in the result and not in the reference"),
-            ("reference_only", (truth == label) & (prediction != label), "in the reference and not in the result"),
-        ):
-            deep = _clusters(ndimage.binary_opening(mask, structure=_FULL), least)[:3]
+    differs, opening = prediction != truth, _within(_FULL, truth)
+    for kind, own, what in (
+        ("result_only", prediction, "in the result and not in the reference"),
+        ("reference_only", truth, "in the reference and not in the result"),
+    ):
+        alone = np.where(differs, own, 0).astype(np.int32)
+        for label, extent in enumerate(ndimage.find_objects(alone), start=1):
+            if extent is None:
+                continue
+            name, mask, lo = names.get(label, f"label {label}"), alone[extent] == label, _zyx(s.start for s in extent)
+            deep = _clusters(ndimage.binary_opening(mask, structure=opening), least)[:3]
             for size, window in deep:
-                why = f"{size} voxels of {name} {what}, several voxels deep: one of the two is wrong there"
-                out.append((1, size, (kind, window, why)))
+                why = f"{size} pixels of {name} {what}, several pixels deep: one of the two is wrong there"
+                out.append((1, size, (kind, _offset(window, lo), why, label)))
             if not deep:
                 for size, window in _clusters(mask, least)[:2]:
                     why = (
-                        f"{size} voxels of {name} {what}, a thin sheet along the border: one of the two is wrong there"
+                        f"{size} pixels of {name} {what}, a thin sheet along the border: one of the two is wrong there"
                     )
-                    out.append((0, size, (kind, window, why)))
-    return [f for _, _, f in sorted(out, key=lambda c: (-c[0], -c[1]))]
+                    out.append((0, size, (kind, _offset(window, lo), why, label)))
+    return [f for _, _, f in sorted(out, key=lambda c: (-c[0], -c[1], c[2][3]))]
 
 
 # ---------------------------------------------------------------------------------------------- registration
@@ -556,7 +573,7 @@ def _synthesis(r: Renderer) -> list[Found]:
         beyond = np.abs(e) > SLIP * float(spacing[1:].mean()) * edge  # a bone erased lies on the strongest edges
         hot[window] = ((np.abs(e) > threshold) & ((edge < strong) | beyond) & inside)[inner]
         signed[window] = e[inner]
-    hot = ndimage.binary_opening(hot, structure=_FULL)  # a seam one voxel thick is not a cluster
+    hot = ndimage.binary_opening(hot, structure=_within(_FULL, hot))  # a seam one pixel thick is not a cluster
     out = _displacements(r, spacing, size)
     for count, window in _clusters(hot, 30)[:5]:
         mean = float(signed[window][hot[window]].astype(np.float32).mean())

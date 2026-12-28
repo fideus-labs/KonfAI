@@ -37,7 +37,9 @@ from konfai.data.patching import SlabRegionStream
 from konfai.data.patching.stage import _halo_radii
 from konfai.data.reduction import Mean, Reduction
 from konfai.data.transform import (
+    Argmax,
     Canonical,
+    Clip,
     Crop,
     Dilate,
     Flip,
@@ -255,12 +257,16 @@ def test_stream_a_crop_inverse_pads_the_box_back_as_the_whole_volume_does(seed: 
     assert "box" not in walked and "boxempty" not in walked
 
 
+@pytest.mark.parametrize("nearest", [True, False], ids=["nearest", "linear"])
 @pytest.mark.parametrize("seed", range(4))
-def test_stream_rescale_nearest_is_byte_identical_to_the_whole_volume_inverse(seed: int) -> None:
+def test_stream_rescale_is_the_whole_volume_inverse(seed: int, nearest: bool) -> None:
     # The streamed inverse runs the code the whole-volume inverse runs, over a region that happens
-    # to be smaller: byte-identical by construction rather than by agreement.
+    # to be smaller, and its coordinates are GLOBAL: a label map lands byte-identical, a float one to its rounding.
     rng = np.random.default_rng(seed)
-    volume = torch.from_numpy(rng.integers(0, 7, size=(C, Z, Y, X)).astype(np.uint8))
+    if nearest:
+        volume = torch.from_numpy(rng.integers(0, 7, size=(C, Z, Y, X)).astype(np.uint8))
+    else:
+        volume = torch.from_numpy(rng.standard_normal((C, Z, Y, X)).astype(np.float32)) * 100.0
     resample = Resample([1.0, 1.0, 1.0])
     attribute = Attribute()
     attribute["Spacing"] = torch.tensor([1.0, 1.0, 1.0])
@@ -283,38 +289,8 @@ def test_stream_rescale_nearest_is_byte_identical_to_the_whole_volume_inverse(se
         volume,
         _partitions(Z, rng),
     )
-    assert torch.equal(got, reference)
-
-
-@pytest.mark.parametrize("seed", range(4))
-def test_stream_rescale_linear_matches_the_whole_volume_inverse_to_float_rounding(seed: int) -> None:
-    # And a float one too: coordinates are GLOBAL, so a region and the whole volume put the same
-    # sample in the same place. There is no tolerance to negotiate here any more.
-    rng = np.random.default_rng(seed)
-    volume = torch.from_numpy(rng.standard_normal((C, Z, Y, X)).astype(np.float32)) * 100.0
-    resample = Resample([1.0, 1.0, 1.0])
-    attribute = Attribute()
-    attribute["Spacing"] = torch.tensor([1.0, 1.0, 1.0])
-    attribute["Size"] = np.asarray([12, 9, 7])
-    attribute["Size"] = np.asarray([Z, Y, X])
-    in_shape = [Z, Y, X]
-    out_shape = resample.inverse_transform_shape(in_shape, attribute)
-    reference = resample.inverse("case", volume.clone(), Attribute(attribute))
-    got = _run_stream(
-        lambda target: resample.stream_region_target("case", target, in_shape, Attribute(attribute)),
-        lambda window, target, source: resample.stream_region_inverse(
-            "case",
-            window,
-            RegionContext(tuple(source), tuple(target), tuple(in_shape)),
-            Attribute(attribute),
-        ),
-        in_shape,
-        out_shape,
-        volume,
-        _partitions(Z, rng),
-    )
-    assert got.shape == reference.shape
-    torch.testing.assert_close(got, reference, atol=1e-2, rtol=0)  # ~1e-4 relative on values ~100
+    # ~1e-4 relative on values ~100
+    torch.testing.assert_close(got, reference, atol=0 if nearest else 1e-2, rtol=0)
 
 
 @pytest.mark.parametrize("seed", range(2))
@@ -496,14 +472,13 @@ def _dataset_iter(transforms: list[Transform]) -> DatasetIter:
 
 
 def test_plan_all_pointwise_streams_direct() -> None:
-    plan = _output_dataset(final=[TensorCast("float32", inverse=False)])._plan_stream(_dataset_iter([]), 0, geometry())
-    assert plan is not None and plan.mode == "direct"
+    plan = _output_dataset(final=[TensorCast("float32", inverse=False)])._plan_stream(_dataset_iter([]), geometry())
+    assert plan.to_sink and plan.pipe_start is None
 
 
 def test_plan_one_geometry_inverse_streams_through_the_region_stage() -> None:
-    plan = _output_dataset()._plan_stream(_dataset_iter([Flip("0", inverse=True)]), 0, geometry())
-    assert plan is not None and plan.mode == "region"
-    assert plan.pipe_start == 0 and plan.stages[0].inverted
+    plan = _output_dataset()._plan_stream(_dataset_iter([Flip("0", inverse=True)]), geometry())
+    assert plan.to_sink and plan.pipe_start == 0 and plan.stages[0].inverted
 
 
 def test_plan_several_region_stages_compose_into_one_streamed_pipe() -> None:
@@ -511,19 +486,16 @@ def test_plan_several_region_stages_compose_into_one_streamed_pipe() -> None:
     # geometry chain still streams to the write: no chain is one region too many.
     plan = _output_dataset()._plan_stream(
         _dataset_iter([Flip("0", inverse=True), Padding([0, 0, 0, 0, 2, 1], inverse=True)]),
-        0,
         geometry(),
     )
-    assert plan is not None and plan.mode == "region"
-    assert plan.pipe_start == 0 and plan.tail_start == len(plan.stages)
+    assert plan.to_sink and plan.pipe_start == 0 and plan.tail_start == len(plan.stages)
 
 
 def test_plan_whole_volume_stage_falls_to_the_buffered_tail_and_swallows_the_region() -> None:
     # [region, WHOLE_VOLUME]: the tail must start at the region stage, not after it: a buffered head
     # is pointwise-only so the buffer sits on the accumulator grid.
-    plan = _output_dataset(final=[Softmax(1)])._plan_stream(_dataset_iter([Flip("0", inverse=True)]), 0, geometry())
-    assert plan is not None and plan.mode == "buffered"
-    assert plan.pipe_start is None and plan.tail_start == 0
+    plan = _output_dataset(final=[Softmax(1)])._plan_stream(_dataset_iter([Flip("0", inverse=True)]), geometry())
+    assert not plan.to_sink and plan.pipe_start is None and plan.tail_start == 0
 
 
 def test_plan_seeded_global_stat_counts_as_pointwise_and_unseeded_does_not() -> None:
@@ -532,10 +504,10 @@ def test_plan_seeded_global_stat_counts_as_pointwise_and_unseeded_does_not() -> 
     seeded = geometry()
     seeded["Min"] = 0.0
     seeded["Max"] = 1.0
-    plan = _output_dataset(final=[Normalize(inverse=False)])._plan_stream(_dataset_iter([]), 0, seeded)
-    assert plan is not None and plan.mode == "direct"
-    plan = _output_dataset(final=[Normalize(inverse=False)])._plan_stream(_dataset_iter([]), 0, geometry())
-    assert plan is not None and plan.mode == "buffered" and plan.tail_start == 0
+    plan = _output_dataset(final=[Normalize(inverse=False)])._plan_stream(_dataset_iter([]), seeded)
+    assert plan.to_sink and plan.pipe_start is None
+    plan = _output_dataset(final=[Normalize(inverse=False)])._plan_stream(_dataset_iter([]), geometry())
+    assert not plan.to_sink and plan.tail_start == 0
 
 
 def test_plan_refuses_tta_custom_reduction_and_non_pointwise_before_reduction() -> None:
@@ -544,16 +516,16 @@ def test_plan_refuses_tta_custom_reduction_and_non_pointwise_before_reduction() 
             return tensors[0]
 
     attribute = geometry()
-    assert _output_dataset(nb_data_augmentation=2)._plan_stream(_dataset_iter([]), 0, attribute) is None
-    assert _output_dataset(reduction=_CustomReduction())._plan_stream(_dataset_iter([]), 0, attribute) is None
-    assert _output_dataset(before=[Softmax(1)])._plan_stream(_dataset_iter([]), 0, attribute) is None
+    assert _output_dataset(nb_data_augmentation=2)._stream_refusal(_dataset_iter([]), 0, attribute)
+    assert _output_dataset(reduction=_CustomReduction())._stream_refusal(_dataset_iter([]), 0, attribute)
+    assert _output_dataset(before=[Softmax(1)])._stream_refusal(_dataset_iter([]), 0, attribute)
 
 
 def test_plan_non_region_writable_format_buffers_and_writes_classically() -> None:
     # gipl cannot serve region writes: the pointwise chain still streams the accumulator into a buffer
     # (the windowed-accumulator win survives), and the volume is written through the classic writer.
-    plan = _output_dataset(file_format="gipl")._plan_stream(_dataset_iter([]), 0, geometry())
-    assert plan is not None and plan.mode == "buffered" and plan.tail_start == len(plan.stages)
+    plan = _output_dataset(file_format="gipl")._plan_stream(_dataset_iter([]), geometry())
+    assert not plan.to_sink and plan.tail_start == len(plan.stages)
 
 
 # --------------------------------------------------------------------------------------
@@ -571,12 +543,13 @@ def _drive_prediction(
     final=(),
     sweep_axis=0,
     store=("output.h5", "h5"),
+    patch_rows=1,
 ):
     """Push a whole case patch by patch through add_layer against an h5 sink and read the entry back.
 
     The forward ``transforms`` run once on ``volume`` (chained, stacking the attribute exactly as the
     input pipeline would), and the transformed volume plays the model output: the finalize chain must
-    invert it back. The patches are the planes along ``sweep_axis``, the axis the grid is swept along.
+    invert it back. The patches are ``patch_rows`` planes along ``sweep_axis``, the axis the grid is swept along.
     """
     from konfai.utils.dataset import Dataset
 
@@ -593,12 +566,16 @@ def _drive_prediction(
     spatial = list(model_volume.shape[1:])
     rows = spatial[sweep_axis]
     patch_slices = [
-        tuple(slice(k, k + 1) if axis == sweep_axis else slice(0, extent) for axis, extent in enumerate(spatial))
-        for k in range(rows)
+        tuple(
+            slice(k, k + patch_rows) if axis == sweep_axis else slice(0, extent) for axis, extent in enumerate(spatial)
+        )
+        for k in range(0, rows, patch_rows)
     ]
 
     class DummyPatch:
-        patch_size: ClassVar[list[int]] = [1 if axis == sweep_axis else extent for axis, extent in enumerate(spatial)]
+        patch_size: ClassVar[list[int]] = [
+            patch_rows if axis == sweep_axis else extent for axis, extent in enumerate(spatial)
+        ]
         placement = "pad"
 
         @staticmethod
@@ -639,13 +616,14 @@ def _drive_prediction(
     output_dataset.before_reduction_transforms = list(before)
     output_dataset.final_transforms = list(final)
 
-    for k in range(rows):
+    for k, patch_slice in enumerate(patch_slices):
         # Patch.get_data squeezes size-1 patch axes, so a [1, Y, X] patch reaches add_layer as [C, Y, X].
+        patch = model_volume[(slice(None), *patch_slice)]
         output_dataset.add_layer(
             0,
             0,
             k,
-            model_volume.select(sweep_axis + 1, k).clone(),
+            (patch.squeeze(sweep_axis + 1) if patch_rows == 1 else patch).clone(),
             cast(DatasetIter, DummyDatasetIter()),
             Attribute(attribute),
         )
@@ -667,6 +645,36 @@ def test_add_layer_streams_a_flip_inverse_through_the_region_stage(tmp_path, mon
     reference = _drive_prediction(tmp_path / "reference", transforms, volume, monkeypatch, streamed=False)
     assert torch.equal(streamed, reference)
     assert torch.equal(streamed, volume)
+
+
+def test_a_statistic_left_before_the_reduction_reaches_the_next_stage_on_both_routes(tmp_path, monkeypatch) -> None:
+    volume = torch.from_numpy(np.random.default_rng(1).uniform(-500, 500, (1, 6, 4, 3)).astype(np.float32))
+    for streamed in (True, False):
+        before = [Clip(-1000, 1000, save_clip_min=True, save_clip_max=True), Normalize(min_value=0, max_value=1)]
+        written = _drive_prediction(tmp_path / str(streamed), [], volume, monkeypatch, streamed=streamed, before=before)
+        np.testing.assert_allclose(written.numpy(), (volume.numpy() + 1000) / 2000, rtol=0, atol=1e-6)
+
+
+@pytest.mark.parametrize("sweep_axis", [0, 2])
+def test_a_slice_by_slice_prediction_rewrites_an_ome_zarr_chunk_eight_times_at_most(
+    tmp_path, monkeypatch, chunk_writes, sweep_axis: int
+) -> None:
+    # Chunked on the store's own 128 rows, every slice rewrote the whole chunk it lies in.
+    volume = torch.from_numpy(np.random.default_rng(0).standard_normal((1, 24, 20, 24)).astype(np.float32))
+    streamed = _drive_prediction(tmp_path, [], volume, monkeypatch, sweep_axis=sweep_axis, store=("output", "omezarr"))
+    assert torch.equal(streamed, volume)
+    assert max(chunk_writes.values()) == 8 and len(chunk_writes) == 3
+
+
+def test_an_argmax_over_released_slabs_writes_an_ome_zarr_chunk_once(tmp_path, monkeypatch, chunk_writes) -> None:
+    # Released two rows at a time for its eight channels, a patch leaves one label channel: one block of its rows.
+    monkeypatch.setattr("konfai.data.patching.accumulate.SLAB_VALUES", 2 * 8 * 20 * 24)
+    volume = torch.from_numpy(np.random.default_rng(0).standard_normal((8, 24, 20, 24)).astype(np.float32))
+    streamed = _drive_prediction(
+        tmp_path, [], volume, monkeypatch, final=[Argmax()], store=("output", "omezarr"), patch_rows=12
+    )
+    assert torch.equal(streamed, volume.argmax(0, keepdim=True))
+    assert list(chunk_writes.values()) == [1, 1]
 
 
 def test_add_layer_streams_a_stat_inverse_riding_the_pipe(tmp_path, monkeypatch) -> None:
@@ -942,25 +950,6 @@ def test_a_b_spline_inverse_clips_to_its_own_input_whatever_range_the_case_holds
     streamed = _drive_prediction(tmp_path / "streamed", transforms, volume, monkeypatch, streamed=True)
     reference = _drive_prediction(tmp_path / "reference", transforms, volume, monkeypatch, streamed=False)
     assert torch.equal(streamed, reference)
-
-
-def test_a_streamed_tail_measures_its_buffer_by_slabs(tmp_path, monkeypatch) -> None:
-    # The buffer's range is taken a slab at a time: no copy of the whole buffer reaches the host or a wider dtype.
-    import konfai.predictor.output as output_module
-
-    slab = 1280
-    monkeypatch.setattr(output_module, "SLAB_VOXELS", slab)
-    copied: list[int] = []
-    host_array = output_module._host_array
-    monkeypatch.setattr(
-        output_module, "_host_array", lambda tensor: copied.append(tensor.numel()) or host_array(tensor)
-    )
-    volume = torch.from_numpy((np.random.default_rng(11).standard_normal((1, 300, 8, 8)) * 3).astype(np.float32))
-    transforms = [Resample([2.0, 2.0, 2.0], grid="faces", interpolation="bspline", inverse=True)]
-    streamed = _drive_prediction(tmp_path / "streamed", transforms, volume, monkeypatch, streamed=True)
-    assert len(copied) > 1 and max(copied) <= slab
-    reference = _drive_prediction(tmp_path / "reference", transforms, volume, monkeypatch, streamed=False)
-    assert torch.allclose(streamed, reference, rtol=float(np.finfo(np.float32).eps), atol=1e-9)
 
 
 def test_a_buffered_case_with_no_tail_is_written_whole(tmp_path, monkeypatch) -> None:

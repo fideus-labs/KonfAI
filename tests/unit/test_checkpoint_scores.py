@@ -3,6 +3,7 @@
 
 import weakref
 from pathlib import Path
+from types import SimpleNamespace
 
 import konfai.trainer as trainer_module
 import pytest
@@ -25,7 +26,7 @@ def test_checkpoint_score_returns_scalar_without_retaining_weights(tmp_path, mon
         return result
 
     monkeypatch.setattr(trainer_module, "safe_torch_load", observe)
-    assert _checkpoint_score(path, float("inf")) == 0.25
+    assert _checkpoint_score(path, float("inf")) == (0.25, None)
     assert all(ref() is None for ref in refs)
 
 
@@ -39,6 +40,8 @@ def test_best_scan_maps_metadata_and_releases_every_file_before_pruning(tmp_path
     (directory / "resume_latest.pt").write_bytes(b"must not be read or pruned by BEST")
     trainer = _Trainer.__new__(_Trainer)
     trainer.train_name = "run"
+    trainer.model = SimpleNamespace(module=SimpleNamespace(get_networks=dict))
+    trainer.dataloader_validation = None
     trainer.early_stopping = EarlyStoppingBase()
     trainer.early_stopping.mode = mode
     trainer._best_checkpoint_path = None

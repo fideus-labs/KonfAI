@@ -16,16 +16,16 @@
 # SPDX-License-Identifier: Apache-2.0
 
 
-"""Prompts on a grid: the points of a fiducial file on a volume's voxels, and the channels a prompted model reads.
+"""Prompts on a grid: the points of a fiducial file on a volume's pixels, and the channels a prompted model reads.
 
-A prompt is a point of the case in physical space (LPS), labelled with its kind: ``positive`` or ``negative`` for a
+A prompt is a point of the case in physical space (LPS), labeled with its kind: ``positive`` or ``negative`` for a
 click, ``box`` for a corner of the box, in the order the user gave them (a ``.fcsv`` group, its kinds under the
 ``Labels`` attribute). ``PointsOnGrid`` puts the points of a group on a volume's grid; ``DrawPrompts`` draws them as
-channels of the volume it is handed; ``Crop`` with ``points`` centres its window on the last of them. Each reads the
+channels of the volume it is handed; ``Crop`` with ``points`` centers its window on the last of them. Each reads the
 points as the case stores them and puts them on the grid it is handed itself.
 
 **The interactions** are the prompts in their order: each click, and the box at its first corner's place. A click
-sits on its point's voxel, rounded half to even; the box spans ``[low, high)``, its corners' voxels rounded the same
+sits on its point's pixel, rounded half to even; the box spans ``[low, high)``, its corners' pixels rounded the same
 way, ``high`` one past the larger, clipped to the image as nnInteractive clips it (``interactions``).
 """
 
@@ -45,7 +45,7 @@ from konfai.utils.ITK import _require_simpleitk
 POSITIVE, NEGATIVE, BOX = "positive", "negative", "box"
 KINDS = (POSITIVE, NEGATIVE, BOX)
 
-#: How a continuous index becomes a voxel: half to even (``np.rint``, Python's ``round``), towards zero (``int()``),
+#: How a continuous index becomes a pixel: half to even (``np.rint``, Python's ``round``), towards zero (``int()``),
 #: or kept continuous.
 ROUNDINGS: dict[str, Callable[[np.ndarray], np.ndarray]] = {
     "rint": np.rint,
@@ -56,7 +56,7 @@ ROUNDINGS: dict[str, Callable[[np.ndarray], np.ndarray]] = {
 #: What each interaction weighs against the next under ``DrawPrompts(growth=True)``: nnInteractive's decay.
 DECAY = 0.98
 
-#: The largest radius of a click's ball, in voxels: nnInteractive's is 4.
+#: The largest radius of a click's ball, in pixels: nnInteractive's is 4.
 MAX_RADIUS = 16
 
 
@@ -99,9 +99,9 @@ def interactions(
     voxels: np.ndarray, kinds: list[str], shape: list[int], image: bool = True
 ) -> list[tuple[str, np.ndarray, np.ndarray]]:
     """The interactions of the points at ``voxels`` (rounded) on a volume of ``shape``, in order, each its kind and
-    the voxels it spans, ``[low, high)``: a click its own (``high`` its voxel plus one), the box its corners', clipped
-    to the volume. On the ``image``, an axis the clip leaves the box no voxel of takes one as nnInteractive's session
-    gives it one (``_add_validated_bbox_interaction``): the image's first where the box lies before it, and one voxel
+    the pixels it spans, ``[low, high)``: a click its own (``high`` its pixel plus one), the box its corners', clipped
+    to the volume. On the ``image``, an axis the clip leaves the box no pixel of takes one as nnInteractive's session
+    gives it one (``_add_validated_bbox_interaction``): the image's first where the box lies before it, and one pixel
     back where it lies past it, the image's last for a box starting at its end, none for one starting further. On a
     window cut from the image the clip stands: a box the window leaves out spans none of it. Either way it weighs as
     an interaction."""
@@ -130,17 +130,17 @@ def interactions(
 
 
 def centre(kind: str, low: np.ndarray, high: np.ndarray) -> np.ndarray:
-    """The voxel an interaction is centred on: a click's own, the box's ``(low + high) / 2`` rounded half to even, as
-    nnInteractive's session centres its window on it (the box ``[z, z + 1)`` of one slice on ``z`` or ``z + 1``,
+    """The pixel an interaction is centered on: a click's own, the box's ``(low + high) / 2`` rounded half to even, as
+    nnInteractive's session centers its window on it (the box ``[z, z + 1)`` of one slice on ``z`` or ``z + 1``,
     whichever is even)."""
     return low if kind != BOX else np.rint((low + high) / 2).astype(np.int64)
 
 
 def distance_ball(radius: int) -> np.ndarray:
-    """nnInteractive's click (``build_point``): scikit-image's ``ball(radius)``, its voxels within ``radius`` of the
-    centre, each valued by its Euclidean distance to the nearest voxel outside it (SciPy's ``distance_transform_edt``
-    on the ball's cube), over the largest: 1 at the centre; the centre alone, at 1, for a radius of 0. The nearest
-    voxel outside is one that touches the ball by a face (a step from any other towards the voxel inside is nearer),
+    """nnInteractive's click (``build_point``): scikit-image's ``ball(radius)``, its pixels within ``radius`` of the
+    center, each valued by its Euclidean distance to the nearest pixel outside it (SciPy's ``distance_transform_edt``
+    on the ball's cube), over the largest: 1 at the center; the center alone, at 1, for a radius of 0. The nearest
+    pixel outside is one that touches the ball by a face (a step from any other towards the pixel inside is nearer),
     measured a slab of the ball at a time."""
     axis = np.arange(-radius, radius + 1)
     grid = np.stack(np.meshgrid(axis, axis, axis, indexing="ij"), axis=-1)
@@ -161,9 +161,9 @@ def distance_ball(radius: int) -> np.ndarray:
 
 
 def offset_of(image: Attribute, image_shape: list[int], handed: Attribute, shape: list[int], what: str) -> np.ndarray:
-    """Where the grid ``image`` describes lies on the grid handed: the index on the handed grid of its first voxel, per
+    """Where the grid ``image`` describes lies on the grid handed: the index on the handed grid of its first pixel, per
     axis in array order, the handed volume being that grid or a window cut from it (a ``Crop``, a pad included): the
-    same spacing and direction, a whole number of voxels apart."""
+    same spacing and direction, a whole number of pixels apart."""
     placed = "Origin" in image and "Origin" in handed
     if len(image_shape) != len(shape):
         raise TransformError(f"{what} is a volume of {list(image_shape)} for one of {list(shape)}.")
@@ -189,7 +189,7 @@ def offset_of(image: Attribute, image_shape: list[int], handed: Attribute, shape
 
 
 class PointsOnGrid(Transform):
-    """The points of a fiducial group on the voxels of the volume ``reference``: ``[N, rank]`` indices in array order
+    """The points of a fiducial group on the pixels of the volume ``reference``: ``[N, rank]`` indices in array order
     (z, y, x), rounded by ``rounding`` (``rint``, ``trunc`` or ``none``), on the grid ``reference`` is stored on.
     ``DrawPrompts`` and ``Crop`` put the points on the grid they are handed in the same way."""
 
@@ -231,15 +231,15 @@ class DrawPrompts(Transform):
     - ``previous``: the group of the last mask, on the image's grid: one channel first, 1 where it is above 0.5. The
       volume handed may be a window cut from that grid (a ``Crop`` around the prompts before this stage): the prompts
       are drawn at its place, nothing past the image, and the last mask is 0 there. Without it the volume handed
-      stands for the image, and a box holding none of its voxels draws nothing: with it, such a box takes the voxel
+      stands for the image, and a box holding none of its pixels draws nothing: with it, such a box takes the pixel
       nnInteractive gives it (``interactions``).
     - ``channels``: the kind of the points each channel draws, ``""`` for one that stays empty. A click is a ball of
-      ``radius`` voxels whose values fall from 1 at its voxel (``distance_ball``), cut where it leaves the image;
+      ``radius`` pixels whose values fall from 1 at its pixel (``distance_ball``), cut where it leaves the image;
       the box is filled. Overlapping interactions keep the larger value. A point of a kind no channel draws is
       refused.
     - ``growth``: the interactions weigh 0.98 of the next, the last 1: the k-th of n drawn at ``(1 / 0.98)^k``
       (each the last times ``1 / 0.98``, from 1) and stored in float16 (rounded through float32, as torch casts a
-      double), then divided by the n-th as nnInteractive's session normalises its float16 store on CUDA (times the
+      double), then divided by the n-th as nnInteractive's session normalizes its float16 store on CUDA (times the
       float32 reciprocal of its float32 value, rounded to float16). Without it, every interaction at 1, in float32.
     """
 
@@ -302,7 +302,7 @@ class DrawPrompts(Transform):
         ball = distance_ball(self.radius)
         intensity = 1.0
         # Without the last mask the volume handed may be a window a Crop cut around the prompts, which no header tells
-        # from the image: the box is clipped to it, and nnInteractive's voxel for a box off the image is not drawn.
+        # from the image: the box is clipped to it, and nnInteractive's pixel for a box off the image is not drawn.
         on_image = self.previous is not None
         for kind, low, high in interactions(on_grid(points, image, 3), kinds, list(extent), on_image):
             if self.growth:

@@ -35,27 +35,14 @@ Pretrained models are automatically downloaded from [Hugging Face Hub](https://h
 
 ### 🔬 Performance comparison
 
-Same input, the five folds ensembled on both sides (`-f 5`), same PyTorch build
-(2.12.1, cu13.0), single **NVIDIA RTX PRO 5000 (24 GB)**, MRSegmentator 2.0.0. Peak RAM =
-process-tree resident set; peak VRAM = over baseline. Measured with
-`benchmarks/perf/bench_apps.py` (2026-09-09).
+One CT of 512 × 512 × 325 pixels, the five folds on both sides (`-f 5` for KonfAI), the average of two runs, the time from the command to the written file. NVIDIA RTX PRO 5000 (24 GB), PyTorch 2.12.1, KonfAI 1.9.2, MRSegmentator 2.0.0 with nnU-Net 2.8.0, measured on 2026-12-27. Peak RAM is that of all the processes, peak VRAM what the run adds on the card.
 
-| Case (voxels) | Tool | Time | Peak RAM | Peak VRAM |
-|---|---|---|---|---|
-| **S** (248 × 246 × 141) | **KonfAI** | **15 s** | **5.2 GB** | 18.2 GB |
-| | Original | 19 s | 7.2 GB | 3.0 GB |
-| **M** (249 × 246 × 246) | **KonfAI** | **21 s** | **5.3 GB** | 16.3 GB |
-| | Original | 24 s | 8.5 GB | 3.8 GB |
-| **L** (512 × 512 × 531) | **KonfAI** | **86 s** | **6.9 GB** | 20.6 GB |
-| | Original | 143 s | 37.4 GB | 14.9 GB |
+| Tool | Time | Peak RAM | Peak VRAM |
+|---|---|---|---|
+| KonfAI | 57 s | 2.6 GiB | 12.3 GiB |
+| Original | 428 s | 51.3 GiB | 15.9 GiB |
 
-### 📈 Key observations
-
-- **1.1–1.7× faster**, **1.4–5.4× less host RAM**; the gap widens with the volume.
-- The GPU-resident accumulator trades **more VRAM** for the speed and low host RAM,
-  while streaming keeps it **bounded**: on the **large** case host RAM stays at
-  **6.9 GB** where the original grows to **37.4 GB**.
-- The default `-f 2` ensembles two folds and runs faster than the table.
+About 330 of the original's seconds bring its probabilities back to the size of the CT, on the CPU: at another resolution that part changes. The default `-f 2` ensembles two folds and runs faster than the table. The batch size follows the free memory of the card; override with `--patch-size` / `--batch-size`.
 
 ---
 
@@ -136,20 +123,6 @@ If you use **MRSegmentator-KonfAI** in your work, please cite the original MRSeg
 - Boussot, V., & Dillenseger, J.-L. (2025).  
   **KonfAI: A Modular and Fully Configurable Framework for Deep Learning in Medical Imaging**.  
   arXiv preprint [arXiv:2508.09823](https://arxiv.org/abs/2508.09823)
-
----
-
-## ⚡ Performance & VRAM
-
-Benchmarked on a single **NVIDIA RTX PRO 5000 (24 GB)** with a real whole-body MR (295 × 259 × 219, 2 mm), patch `[96, 128, 160]`, 5-fold ensemble, half precision (autocast). The app **measures its batch size on your GPU** (a forward of one patch, then of two, then the largest power of two that fits half of the free VRAM); override it in SlicerKonfAI (⚙ **Advanced**) or on the CLI with `--patch-size` / `--batch-size`.
-
-| Free VRAM | Batch (auto) | Peak VRAM | Time / case |
-|:--|:--|:--|:--|
-| 8 GB  | 4 | ~8 GB  | n/a |
-| 16 GB | 8 | ~15 GB | n/a |
-| 24 GB | 8 | ~22 GB | **~27 s** |
-
-On a 24 GB card the accumulator stays **on the GPU**, keeping host RAM low with a **byte-identical** result. The plan stops short of filling the card: a still-larger batch (12 → ~24 GB) saturates the allocator and *slows* inference ~2× without running faster. Inference scales with the case size.
 
 ---
 

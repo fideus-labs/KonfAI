@@ -2308,7 +2308,7 @@ packages:
   - onnx-ir>=0.1.15 ; extra == 'export'
   - torch>=2.7,!=2.9.* ; extra == 'export'
   - jsonschema ; extra == 'check'
-  - monai ; extra == 'monai'
+  - monai<1.6 ; extra == 'monai'
   - konfai[itk] ; extra == 'all'
   - konfai[hdf5] ; extra == 'all'
   - konfai[monitoring] ; extra == 'all'

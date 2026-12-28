@@ -15,8 +15,8 @@ from .base import (
     Turn,
     content,
     image_block,
-    is_loopback,
     package_version,
+    sends_away,
     usage_of,
     without_image_data,
 )
@@ -42,9 +42,7 @@ class AnthropicProvider:
         client: Any = None,
     ) -> None:
         self.model = model
-        # the official API however the flags read; a server named by base_url is local on a loopback address or
-        # when the caller says so
-        self.remote = not (base_url and (local or is_loopback(base_url)))
+        self.remote = sends_away(base_url, local)
         self.effort = effort
         self.max_tokens = max_tokens
         self.fallbacks = fallbacks
@@ -137,9 +135,7 @@ class AnthropicProvider:
         return Turn(
             text=text,
             tool_calls=calls,
-            stop={"end_turn": "end_turn", "tool_use": "tool_use", "max_tokens": "max_tokens", "refusal": "refusal"}.get(
-                stop, "other"
-            ),
+            stop=stop if stop in ("end_turn", "tool_use", "max_tokens", "refusal") else "other",
             usage=usage_of(usage),
             model=str(data.get("model") or self.model),
         )

@@ -29,7 +29,7 @@ from konfai.utils.dataset import Dataset, entry_backend, link_entry, read_landma
 from konfai.utils.errors import KonfAIError
 from konfai.utils.utils import directory_volume_form, storage_form
 
-from .planes import promoted
+from .planes import describe_grid, promoted
 
 TASKS = ("segmentation", "registration", "synthesis")
 ROLES: dict[str, dict[str, bool]] = {
@@ -152,6 +152,8 @@ class Volume:
         array = np.asarray(array)
         if self.rank == 2:
             array = array[:, None]
+            if self.role == "field":  # a 2-D field moves nothing across its plane
+                array = np.concatenate([array, np.zeros_like(array[:1])])
         return array
 
     def plane(self, array_axis: int, index: int) -> np.ndarray:
@@ -164,13 +166,11 @@ class Volume:
         plane = np.take(block, 0, axis=1 + array_axis)
         return plane[0] if self.components == 1 else plane
 
-    def quantile(self, q: float) -> float:
-        """A quantile of the whole entry, by KonfAI's bounded passes: the volume is never held."""
-        return float(self.dataset.read_data_quantile(self.group, self.name, q))
+    def quantiles(self, *qs: float) -> list[float]:
+        """Quantiles of the whole entry, by the same bounded passes of KonfAI: the volume is never held."""
+        return [float(value) for value in self.dataset.read_data_quantiles(self.group, self.name, qs)]
 
     def describe(self) -> dict[str, object]:
-        from .planes import describe_grid
-
         return {"components": self.components, "dimension": self.rank, **describe_grid(self.grid)}
 
 

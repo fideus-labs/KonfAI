@@ -19,7 +19,8 @@
 """The config-bound loaders of optimizers, schedulers and criteria."""
 
 import importlib
-from collections.abc import Callable, Iterator
+import inspect
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 import torch
@@ -27,7 +28,7 @@ import torch
 from konfai import konfai_root
 from konfai.metric.schedulers import Scheduler
 from konfai.network.network.base import batched_step
-from konfai.utils.config import _escape_key_component, apply_config, config, write_back
+from konfai.utils.config import Config, _escape_key_component, apply_config, config, write_back
 from konfai.utils.errors import MeasureError, TrainerError
 from konfai.utils.utils import get_module, module_attribute
 
@@ -81,24 +82,33 @@ class LossSchedulersLoader:
         )()
 
 
+#: Criteria built already, by the config key of each: what a build keeps instead of building it again.
+Kept = Mapping[str, torch.nn.Module]
+
+
 def build_configured_criterions(
     criterions_loader: dict[str, Any],
     config_key_prefix: str,
     configure_attr: Callable[[str, Any], None] | None = None,
+    kept: Kept | None = None,
 ) -> dict[torch.nn.Module, Any]:
     """Instantiate the criteria a ``criterions_loader`` mapping names, each bound from
-    ``<config_key_prefix>.criterions_loader.<classpath>``; ``configure_attr`` (classpath, attribute)
-    enriches the attribute before its criterion is built."""
+    ``<config_key_prefix>.criterions_loader.<classpath>`` unless ``kept`` holds it; ``configure_attr``
+    (classpath, attribute) enriches the attribute before its criterion is built."""
     criterions = {}
     for module_classpath, criterions_attr in criterions_loader.items():
         module, name = get_module(module_classpath, "konfai.metric.measure")
         if configure_attr is not None:
             configure_attr(module_classpath, criterions_attr)
-        criterions[
-            apply_config(f"{config_key_prefix}.criterions_loader.{_escape_key_component(module_classpath)}")(
-                module_attribute(module, name)
-            )()
-        ] = criterions_attr
+        key = f"{config_key_prefix}.criterions_loader.{_escape_key_component(module_classpath)}"
+        criterion = (kept or {}).get(key)
+        if criterion is None:
+            criterion = apply_config(key)(module_attribute(module, name))()
+        else:
+            with Config(key) as block:  # its arguments are the ones it was built with: read, so none is unknown
+                for argument in list(block.config):
+                    block.get_value(argument, None)
+        criterions[criterion] = criterions_attr
     return criterions
 
 
@@ -124,10 +134,24 @@ class CriterionsAttr:
         self.group = group
         self.accumulation = accumulation
         self.schedulers: dict[Scheduler, int] = {}
+        #: The config key of the criterion this describes, set once it is built, and the name of its record.
+        self.key = self.name = ""
+
+    @classmethod
+    def own_arguments(cls, block: Mapping[str, Any] | None) -> dict[str, Any]:
+        """What builds the criterion of a config block, its role included, which some compute by: the rest of the
+        block says how it is applied."""
+        applied = inspect.signature(cls).parameters.keys() - {"is_loss"}
+        return {name: value for name, value in (block or {}).items() if name not in applied}
+
+    def runs(self, it: int) -> bool:
+        """Whether the criterion is computed at iteration ``it``: from ``start``, to ``stop`` included."""
+        return self.start <= it and (self.stop is None or it <= self.stop)
 
     def settle_role(self, criterion: torch.nn.Module, key: str) -> None:
         """Take the criterion's own role when the config at ``key`` wrote no ``is_loss``, and write it back;
         refuse ``is_loss: true`` on a criterion that has no loss form."""
+        self.key = key
         loss_capable = getattr(criterion, "loss_capable", True)
         if not self._role_given:
             self.is_loss = loss_capable and getattr(criterion, "default_is_loss", True)
@@ -153,8 +177,13 @@ class CriterionsLoader:
         self.criterions_loader = criterions_loader
 
     def get_criterions(
-        self, model_classname: str, output_group: str, target_group: str
+        self, model_classname: str, output_group: str, target_group: str, kept: Kept | None = None
     ) -> dict[torch.nn.Module, CriterionsAttr]:
+        key = (
+            f"{konfai_root()}.Model.{model_classname}.outputs_criterions."
+            f"{_escape_key_component(output_group)}.targets_criterions.{_escape_key_component(target_group)}"
+        )
+
         def configure_attr(module_classpath: str, criterions_attr: CriterionsAttr) -> None:
             criterions_attr.schedulers = {}
             for (
@@ -163,18 +192,12 @@ class CriterionsLoader:
             ) in criterions_attr.schedulersLoader.items():
                 criterions_attr.schedulers[
                     schedulers.getschedulers(
-                        f"{konfai_root()}.Model.{model_classname}.outputs_criterions.{output_group}"
-                        f".targets_criterions.{target_group}"
-                        f".criterions_loader.{module_classpath}.schedulers",
+                        f"{key}.criterions_loader.{_escape_key_component(module_classpath)}.schedulers",
                         scheduler_classname,
                     )
                 ] = schedulers.nb_step
 
-        key = (
-            f"{konfai_root()}.Model.{model_classname}.outputs_criterions."
-            f"{output_group}.targets_criterions.{target_group}"
-        )
-        criterions = build_configured_criterions(self.criterions_loader, key, configure_attr=configure_attr)
+        criterions = build_configured_criterions(self.criterions_loader, key, configure_attr, kept)
         for (module_classpath, criterions_attr), criterion in zip(
             self.criterions_loader.items(), criterions, strict=True
         ):
@@ -192,11 +215,21 @@ class TargetCriterionsLoader:
         self.targets_criterions = targets_criterions
 
     def get_targets_criterions(
-        self, output_group: str, model_classname: str
+        self, output_group: str, model_classname: str, kept: Kept | None = None
     ) -> dict[str, dict[torch.nn.Module, CriterionsAttr]]:
         targets_criterions = {}
         for target_group, criterions_loader in self.targets_criterions.items():
             targets_criterions[target_group] = criterions_loader.get_criterions(
-                model_classname, output_group, target_group
+                model_classname, output_group, target_group, kept
             )
         return targets_criterions
+
+
+def outputs_criterions_of(model_classname: str) -> dict[str, TargetCriterionsLoader]:
+    """The ``outputs_criterions`` the config file gives a network, bound outside its constructor."""
+    key = f"{konfai_root()}.Model.{model_classname}.outputs_criterions"
+    with Config(key) as block:
+        outputs = list(block.config)
+    return {
+        output: apply_config(f"{key}.{_escape_key_component(output)}")(TargetCriterionsLoader)() for output in outputs
+    }

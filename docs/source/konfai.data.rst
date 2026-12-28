@@ -35,10 +35,30 @@ konfai.data.case\_reduction module
    :show-inheritance:
    :undoc-members:
 
-konfai.data.data\_manager module
---------------------------------
+konfai.data.data\_manager package
+---------------------------------
 
-.. automodule:: konfai.data.data_manager
+.. automodule:: konfai.data.data_manager.groups
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+.. automodule:: konfai.data.data_manager.order
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+.. automodule:: konfai.data.data_manager.samples
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+.. automodule:: konfai.data.data_manager.sources
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+.. automodule:: konfai.data.data_manager.subset
    :members:
    :show-inheritance:
    :undoc-members:

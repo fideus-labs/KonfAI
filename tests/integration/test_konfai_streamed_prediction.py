@@ -33,7 +33,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from harness import TTA_AUGMENTATIONS_BLOCK, prepare_experiment_dir, replace_once, run_workflow
+from harness import (
+    TTA_AUGMENTATIONS_BLOCK,
+    case_names,
+    prediction_path,
+    prepare_experiment_dir,
+    replace_once,
+    run_workflow,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -46,22 +53,18 @@ import os
 from pathlib import Path
 
 from konfai.predictor import predict
-from konfai.trainer import train
+from harness import train_once
 
 
-def run_prediction(prediction_file: Path, predictions_dir: Path, disable_streaming: bool = False) -> None:
+def run_prediction(checkpoint: Path, prediction_file: Path, predictions_dir: Path, disable_streaming: bool = False) -> None:
     # Streaming has no config knob, it is automatic. The whole-volume reference is obtained through the
     # global ops kill-switch KONFAI_STREAMED_WRITES=0, pinned in both directions so an inherited
     # value cannot leak into either run. The worth gate would route these toy volumes whole-volume,
     # so zero its threshold to exercise the streamed machinery.
     os.environ["KONFAI_STREAMED_WRITES"] = "0" if disable_streaming else "1"
     os.environ["KONFAI_STREAM_WORTH_THRESHOLD"] = "0"
-    root = Path.cwd()
-    checkpoints = sorted((root / "Checkpoints" / "__TRAIN_NAME__").glob("*.pt"))
-    if not checkpoints:
-        raise RuntimeError("no checkpoints produced")
     predict(
-        models=[checkpoints[-1]],
+        models=[checkpoint],
         overwrite=True,
         gpu=[],
         cpu=1,
@@ -74,16 +77,7 @@ def run_prediction(prediction_file: Path, predictions_dir: Path, disable_streami
 
 def main() -> None:
     root = Path.cwd()
-    train(
-        overwrite=True,
-        gpu=[],
-        cpu=1,
-        quiet=True,
-        tensorboard=False,
-        config=root / "Config.yml",
-        checkpoints_dir=root / "Checkpoints",
-        statistics_dir=root / "Statistics",
-    )
+    checkpoint = train_once(root, "__TRAIN_NAME__")
     # Same config both ways (only the kill-switch differs), so the outputs must match bit for bit.
     # TTA (in-plane flip) streams through the slab-synchronized reduce; TTAZ (slab-axis flip) must
     # refuse and complete whole-volume.
@@ -92,10 +86,12 @@ def main() -> None:
         "Crop", "CropForward", "TTA", "TTAZ", "TTAStack",
     ]:
         run_prediction(
-            root / f"Prediction{variant}.yml", root / f"Predictions_{variant or 'base'}_reference",
+            checkpoint, root / f"Prediction{variant}.yml", root / f"Predictions_{variant or 'base'}_reference",
             disable_streaming=True,
         )
-        run_prediction(root / f"Prediction{variant}.yml", root / f"Predictions_{variant or 'base'}_streamed")
+        run_prediction(
+            checkpoint, root / f"Prediction{variant}.yml", root / f"Predictions_{variant or 'base'}_streamed"
+        )
 
 
 if __name__ == "__main__":
@@ -265,28 +261,18 @@ def streamed_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
     }
 
 
-def _case_names(dataset_dir: Path) -> list[str]:
-    names = sorted(path.name for path in dataset_dir.iterdir() if path.is_dir())
-    assert names, "synthetic dataset is empty"
-    return names
-
-
-def _prediction_path(predictions_dir: Path, case: str) -> Path:
-    path = predictions_dir / TRAIN_NAME / "Dataset" / case / "sCT.mha"
-    assert path.exists(), f"missing prediction output: {path}"
-    return path
-
-
 @pytest.mark.parametrize("variant", _ALL_VARIANTS)
 def test_streamed_prediction_is_voxel_identical_to_reference(
     streamed_experiment: dict[str, Path], variant: str
 ) -> None:
     experiment_dir = streamed_experiment["experiment_dir"]
-    for case in _case_names(streamed_experiment["dataset_dir"]):
+    for case in case_names(streamed_experiment["dataset_dir"]):
         reference = SimpleITK.ReadImage(
-            str(_prediction_path(experiment_dir / f"Predictions_{variant}_reference", case))
+            str(prediction_path(experiment_dir / f"Predictions_{variant}_reference", TRAIN_NAME, case))
         )
-        streamed = SimpleITK.ReadImage(str(_prediction_path(experiment_dir / f"Predictions_{variant}_streamed", case)))
+        streamed = SimpleITK.ReadImage(
+            str(prediction_path(experiment_dir / f"Predictions_{variant}_streamed", TRAIN_NAME, case))
+        )
         assert streamed.GetOrigin() == reference.GetOrigin(), (variant, case)
         assert streamed.GetSpacing() == reference.GetSpacing(), (variant, case)
         assert streamed.GetDirection() == reference.GetDirection(), (variant, case)
@@ -303,16 +289,20 @@ def test_streamed_prediction_takes_the_expected_writer(streamed_experiment: dict
     cross-copy reduce); its presence proves a refused variant (TTAZ: a slab-axis flip that cannot act
     slab by slab) assembled the whole volume and wrote it classically."""
     experiment_dir = streamed_experiment["experiment_dir"]
-    case = _case_names(streamed_experiment["dataset_dir"])[0]
-    streamed_header = _prediction_path(experiment_dir / f"Predictions_{variant}_streamed", case).read_bytes()[:2048]
-    reference_header = _prediction_path(experiment_dir / f"Predictions_{variant}_reference", case).read_bytes()[:2048]
+    case = case_names(streamed_experiment["dataset_dir"])[0]
+    streamed_header = prediction_path(
+        experiment_dir / f"Predictions_{variant}_streamed", TRAIN_NAME, case
+    ).read_bytes()[:2048]
+    reference_header = prediction_path(
+        experiment_dir / f"Predictions_{variant}_reference", TRAIN_NAME, case
+    ).read_bytes()[:2048]
     assert (b"CenterOfRotation" not in streamed_header) == _VARIANT_USES_STREAMED_WRITER[variant], variant
     assert b"CenterOfRotation" in reference_header, variant
 
 
 def test_streamed_tta_output_shape_and_values_are_sane(streamed_experiment: dict[str, Path]) -> None:
-    for case in _case_names(streamed_experiment["dataset_dir"]):
-        path = _prediction_path(streamed_experiment["experiment_dir"] / "Predictions_TTA_streamed", case)
+    for case in case_names(streamed_experiment["dataset_dir"]):
+        path = prediction_path(streamed_experiment["experiment_dir"] / "Predictions_TTA_streamed", TRAIN_NAME, case)
         array = SimpleITK.GetArrayFromImage(SimpleITK.ReadImage(str(path)))
         assert array.shape == (3, 16, 16), case
         assert np.isfinite(array).all(), case
@@ -325,11 +315,13 @@ def test_a_crop_on_the_input_writes_the_region_of_interest_geometry(
     """The case is read with its geometry stacked (``Origin_0``). The forward's output carries ITK's
     ``RegionOfInterest`` header over the box, the inverse's the input's own, on either writer."""
     experiment_dir = streamed_experiment["experiment_dir"]
-    for case in _case_names(streamed_experiment["dataset_dir"]):
+    for case in case_names(streamed_experiment["dataset_dir"]):
         source = SimpleITK.ReadImage(str(experiment_dir / "DatasetCrop" / case / "MR.mha"))
         expected = {"Crop": source, "CropForward": SimpleITK.RegionOfInterest(source, [11, 13, 3], [2, 3, 0])}
         for variant, image in expected.items():
-            written = SimpleITK.ReadImage(str(_prediction_path(experiment_dir / f"Predictions_{variant}_{kind}", case)))
+            written = SimpleITK.ReadImage(
+                str(prediction_path(experiment_dir / f"Predictions_{variant}_{kind}", TRAIN_NAME, case))
+            )
             label = (variant, kind, case)
             assert written.GetSize() == image.GetSize(), label
             assert written.GetOrigin() == pytest.approx(image.GetOrigin(), abs=1e-6), label
@@ -343,12 +335,10 @@ def test_streamed_inference_stack_sidecar_is_voxel_identical_to_reference(
     """The per-member stack InferenceStack persists is an output too: written region by region on the
     streamed path, it must hold the same voxels as the whole-volume write."""
     experiment_dir = streamed_experiment["experiment_dir"]
-    for case in _case_names(streamed_experiment["dataset_dir"]):
+    for case in case_names(streamed_experiment["dataset_dir"]):
         stacks = {}
         for kind in ("streamed", "reference"):
-            path = (
-                experiment_dir / f"Predictions_TTAStack_{kind}" / TRAIN_NAME / "Dataset" / case / "InferenceStack.mha"
-            )
+            path = experiment_dir / f"Predictions_TTAStack_{kind}" / TRAIN_NAME / "Dataset" / case / "stack.mha"
             assert path.exists(), f"missing InferenceStack sidecar: {path}"
             stacks[kind] = SimpleITK.GetArrayFromImage(SimpleITK.ReadImage(str(path)))
         np.testing.assert_array_equal(stacks["streamed"], stacks["reference"], err_msg=case)

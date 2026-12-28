@@ -16,7 +16,7 @@
 
 """Per-operation contract for the tunables a remote KonfAI app run must honour.
 
-The client serialises these fields into a single multipart ``options`` JSON object; the server
+The client serializes these fields into a single multipart ``options`` JSON object; the server
 validates them against the same spec and turns them back into ``konfai-apps`` CLI flags. Sharing
 one spec on both sides means a tunable can be rejected loudly, but never silently dropped.
 """
@@ -62,17 +62,17 @@ _OPTION_FIELDS: dict[str, tuple[Callable[[Any], bool], str, Callable[[Any], list
     "patch_size": (
         lambda v: isinstance(v, list) and len(v) > 0 and all(_is_int(x) for x in v),
         "a non-empty list of int",
-        lambda v: ["--patch_size", *(str(x) for x in v)],
+        lambda v: ["--patch-size", *(str(x) for x in v)],
     ),
     "max_voxels": (
         lambda v: _is_int(v) and v > 0,
         "a positive int",
-        lambda v: ["--max_voxels", str(v)],
+        lambda v: ["--max-voxels", str(v)],
     ),
     "batch_size": (
         _is_int,
         "an int",
-        lambda v: ["--batch_size", str(v)],
+        lambda v: ["--batch-size", str(v)],
     ),
     "config_overrides": (
         lambda v: isinstance(v, list) and len(v) > 0 and all(_is_override(x) for x in v),
@@ -126,7 +126,7 @@ def parse_remote_options(operation: str, options_json: str) -> dict[str, Any]:
 
 
 def remote_options_to_cli_args(operation: str, options: dict[str, Any]) -> list[str]:
-    """Serialise validated options into ``konfai-apps`` CLI flags, in spec order."""
+    """Serialize validated options into ``konfai-apps`` CLI flags, in spec order."""
     args: list[str] = []
     for name in REMOTE_OPTION_FIELDS.get(operation, ()):
         if name in options:

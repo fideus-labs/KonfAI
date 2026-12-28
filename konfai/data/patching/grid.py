@@ -35,7 +35,7 @@ from konfai.utils.utils import (
     Placement,
     best_sweep_axis,
     concretize_patch_size,
-    free_axis_rounding,
+    free_axis_extent,
     get_module,
     get_patch_slices_from_shape,
     module_attribute,
@@ -68,30 +68,27 @@ class Patch(ABC):
             )
         if placement not in get_args(Placement):
             raise ConfigError(f"Patch has an unknown placement '{placement}'.", f"Give one of {get_args(Placement)}.")
-        if extend_slice != 0 and patch_size is not None and patch_size[0] != 1:
+        if extend_slice != 0 and patch_size is not None and 1 not in patch_size[:1]:
             raise ValueError(
                 "`extend_slice` can only be used when patch_size[0] == 1 "
-                f"(got patch_size[0]={patch_size[0]}, extend_slice={extend_slice})"
+                f"(got patch_size={patch_size}, extend_slice={extend_slice})"
             )
         self.patch_size = patch_size
         self.overlap = overlap
-        if isinstance(self.overlap, int):
-            if self.overlap < 0:
-                self.overlap = None
         #: The spatial shape each copy's grid is cut on, recorded by ``load``.
         self._shapes: dict[int, list[int]] = {}
         #: The cut itself, made on first use and left out of the pickle (``__getstate__``).
         self._grids: dict[int, _PatchGrid] = {}
         #: What pads a patch past the volume (on both sides of it unless ``placement`` is ``pad``): a value, ``edge``
-        #: (the edge voxel), or None (the data's minimum).
+        #: (the edge pixel), or None (the data's minimum).
         self.pad_value = pad_value
         self.extend_slice = extend_slice
         #: Where the windows of an axis sit (``get_patch_slices_from_shape``): ``pad``, ``end`` or ``spread``.
         self.placement = placement
         # The last patch of an axis is padded up to the patch size for a model. A consumer that REDUCES
-        # patches (streamed evaluation) must see only in-volume voxels and turns this off.
+        # patches (streamed evaluation) must see only in-volume pixels and turns this off.
         self.pad_to_patch = True
-        #: Voxels of context read past each face of a grid patch, clamped to the volume, for a consumer
+        #: Pixels of context read past each face of a grid patch, clamped to the volume, for a consumer
         #: that reduces patches through a window (a metric's halo). The grid keeps its disjoint slots
         #: (``get_patch_slices``); ``core_in_read`` says where a slot sits in its read.
         #: Unpadded only (``pad_to_patch`` False).
@@ -99,11 +96,17 @@ class Patch(ABC):
         # The model's per-axis downsampling factor a FREE (``0``) axis rounds up to, set before the grids
         # are cut. ``None`` outside a model or for a network that never downsamples.
         self.free_axis_multiple: list[int] | None = None
+        #: The least extent a free axis is given, per axis (``at_least``); None for none.
+        self.min_size: list[int] | None = None
         # Whether a free (``0``) axis was DECLARED, captured before the OOM re-plan pins ``patch_size``
         # in place.
         self._declared_free_axis: bool = (
             patch_size is not None and any(p == 0 for p in patch_size) and not all(p == 0 for p in patch_size)
         )
+
+    def at_least(self, shape: Sequence[int]) -> list[int]:
+        """The spatial ``shape`` a free axis is sized on: its own, no axis under ``min_size``."""
+        return [max(extent, least) for extent, least in zip(shape, self.min_size or shape, strict=True)]
 
     def load(self, shape: list[int], a: int = 0) -> None:
         """Record the spatial shape copy ``a``'s grid is cut on; the cut itself waits for a consumer."""
@@ -143,10 +146,6 @@ class Patch(ABC):
         """The axis this grid is ordered by, and so the one reassembly must slide along."""
         return self._grid(a).sweep_axis
 
-    @abstractmethod
-    def init(self, key: str):
-        pass
-
     def get_patch_slices(self, a: int = 0) -> list[tuple[slice, ...]]:
         return self._grid(a).slices
 
@@ -161,10 +160,11 @@ class Patch(ABC):
 
     def core_in_read(self, a: int, index: int) -> tuple[slice, ...]:
         """Where patch ``index``'s grid slot sits within its read: the halo in from each face, less
-        where the volume's own face cut the halo short."""
+        where the volume's own face cut the halo short. An axis ``apply_read_plan`` drops has no slice."""
         return tuple(
             slice(min(self.halo, s.start), min(self.halo, s.start) + s.stop - s.start)
-            for s in self._grid(a).slices[index]
+            for s, size, extent in zip(self._grid(a).slices[index], self.patch_size, self._shapes[a], strict=True)
+            if not size == extent == 1
         )
 
     def get_read_plan(
@@ -176,10 +176,7 @@ class Patch(ABC):
 
         bottom = extend_slice // 2
         top = int(np.ceil(extend_slice / 2))
-        s = slice(
-            (slot[0].start - bottom if slot[0].start - bottom >= 0 else 0),
-            (slot[0].stop + top if slot[0].stop + top <= data_shape[len(slices_pre)] else data_shape[len(slices_pre)]),
-        )
+        s = slice(max(slot[0].start - bottom, 0), min(slot[0].stop + top, data_shape[len(slices_pre)]))
         slices = [s, *slot[1:]]
         reflect_padding = [0 for _ in range((len(slices) - 1) * 2)] + [0, 0]
         if extend_slice > 0 and (s.stop - s.start) < bottom + top + 1:
@@ -191,16 +188,17 @@ class Patch(ABC):
         constant_padding = []
         if self.pad_to_patch and self.patch_size is not None:
             nspatial = len(slices)
+            sized_on = self.at_least(data_shape[-nspatial:])
             for dim_it, _slice in enumerate(reversed(slices)):
                 axis = nspatial - 1 - dim_it
                 extent = data_shape[-dim_it - 1]
-                declared = self.patch_size[axis]
+                declared = self.patch_size[axis] if self.patch_size else 0
                 if declared != 0:
                     target = declared
                 else:
-                    # A FREE axis pads up to THIS case's extent rounded to the model's downsampling multiple.
-                    m = free_axis_rounding(self.free_axis_multiple, axis, nspatial)
-                    target = ((extent + m - 1) // m) * m if m > 1 else extent
+                    # A FREE axis pads up to THIS case's extent (``min_size`` at least) rounded to the model's
+                    # downsampling multiple.
+                    target = free_axis_extent(sized_on[axis], self.free_axis_multiple, axis, nspatial)
                 p = 0 if _slice.start + target <= extent else target - (extent - _slice.start)
                 # Placed ``end`` or ``spread``, the volume sits in the middle of its patch: half the padding before
                 # it (the floor). Placed on the stride, all of it comes after.
@@ -220,10 +218,7 @@ class Patch(ABC):
         if any(plan.reflect_padding):
             data_sliced = F.pad(data_sliced, plan.reflect_padding, "reflect")
         if any(plan.constant_padding):
-            if self.pad_value == "edge":
-                data_sliced = _pad_edge(data_sliced, plan.constant_padding)
-            else:
-                data_sliced = self._pad_constant(data_sliced, plan.constant_padding)
+            data_sliced = self._pad_constant(data_sliced, plan.constant_padding)
         if self.patch_size is not None and not all(p == 0 for p in self.patch_size):
             # Indexed on the shape as read: squeezing one by one would shift the next index onto another axis.
             singletons = [data_sliced.dim() - d - 1 for d, v in enumerate(reversed(self.patch_size)) if v == 1]
@@ -235,7 +230,7 @@ class Patch(ABC):
         )
 
     def _pad_constant(self, data: torch.Tensor, padding: tuple[int, ...]) -> torch.Tensor:
-        """``data`` padded (``F.pad`` pair order) with the configured value, its edge voxel under ``edge``, a uint8
+        """``data`` padded (``F.pad`` pair order) with the configured value, its edge pixel under ``edge``, a uint8
         map with zero, and anything else with its own minimum when no value is configured. The minimum never leaves
         the device."""
         if self.pad_value == "edge":
@@ -265,7 +260,7 @@ class Patch(ABC):
 
 
 def _pad_edge(data: torch.Tensor, padding: tuple[int, ...]) -> torch.Tensor:
-    """``data`` padded (``F.pad`` pair order) with its edge voxels, whatever its dtype: ``F.pad``'s ``replicate``
+    """``data`` padded (``F.pad`` pair order) with its edge pixels, whatever its dtype: ``F.pad``'s ``replicate``
     takes floating point only, an index clamped to the axis takes anything."""
     for pair, (before, after) in enumerate(zip(padding[::2], padding[1::2], strict=True)):
         dim = data.dim() - 1 - pair
@@ -282,19 +277,22 @@ class DatasetPatch(Patch):
     ``mode`` says what a prediction does with a case too large for memory along its free (``0``) axes: ``tile``
     cuts them into patches; ``resample`` never cuts, and runs the case whole on a grid coarsened just enough, its
     outputs resampled back onto the case's grid (linear, nearest for a label dtype; a displacement field keeps its
-    values). ``max_voxels`` is the most voxels a patch (``tile``) or a case's coarse grid (``resample``) holds,
+    values). ``max_voxels`` is the most pixels a patch (``tile``) or a case's coarse grid (``resample``) holds,
     sized before the run. Left unset, it is the tighter of what the GPU holds at ``vram_bytes_per_voxel`` and what the
-    rank's host budget holds at ``ram_bytes_per_voxel``, the peak costs per voxel the prediction declares
+    rank's host budget holds at ``ram_bytes_per_voxel``, the peak costs per pixel the prediction declares
     (``konfai.utils.vram.max_voxels``); with neither, only an out-of-memory makes either happen.
 
     ``placement`` says where the patches of an axis sit, so a port reads the windows its source model was run on:
-    ``pad`` (the default) every ``patch - overlap`` voxels, the last one cut at the volume's end and padded after it;
-    ``end`` every ``patch - overlap`` voxels, a fraction's ``patch * (1 - overlap)`` truncated to a whole voxel (at
-    least one), the last one moved back to end on the volume's last voxel (a ``Gaussian`` blend's weight then floored
+    ``pad`` (the default) every ``patch - overlap`` pixels, the last one cut at the volume's end and padded after it;
+    ``end`` every ``patch - overlap`` pixels, a fraction's ``patch * (1 - overlap)`` truncated to a whole pixel (at
+    least one), the last one moved back to end on the volume's last pixel (a ``Gaussian`` blend's weight then floored
     at ``1e-3``); ``spread`` the fewest patches that step, unrounded, covers the axis with, spread evenly from its first
-    voxel to its last, each start rounded to a voxel and one that rounds onto the previous start placed once. Under
+    pixel to its last, each start rounded to a pixel and one that rounds onto the previous start placed once. Under
     ``end`` and ``spread`` only an axis shorter than the patch is padded, the floor of half the padding before the
     volume and the rest after.
+
+    ``min_size`` is the least extent a free (``0``) axis is given, one per axis: a shorter case is padded up to it, as a
+    patch of that size pads it, for a network that never saw a smaller window.
     """
 
     def __init__(
@@ -308,8 +306,18 @@ class DatasetPatch(Patch):
         vram_bytes_per_voxel: float | None = None,
         ram_bytes_per_voxel: float | None = None,
         placement: Placement = "pad",
+        min_size: list[int] | None = None,
     ) -> None:
         super().__init__(patch_size, overlap, pad_value, extend_slice, placement)
+        if min_size is not None and (
+            len(min_size) != len(patch_size or [])
+            or any(0 < size < least for size, least in zip(patch_size or [], min_size, strict=True))
+        ):
+            raise ConfigError(
+                f"Patch min_size {min_size} does not fit patch_size {patch_size}.",
+                "Give one size per axis, the axis's own where patch_size fixes it: min_size: [1, 288, 288] with"
+                " patch_size: [1, 0, 0].",
+            )
         if mode not in ("tile", "resample"):
             raise ConfigError(
                 f"Patch has an unknown mode '{mode}'.",
@@ -318,22 +326,25 @@ class DatasetPatch(Patch):
             )
         if max_voxels is not None and max_voxels <= 0:
             raise ConfigError(f"Patch max_voxels must be positive, not {max_voxels}.", "Leave it unset for no cap.")
+        if max_voxels is not None and patch_size is None:
+            raise ConfigError(
+                "Patch max_voxels has no axis to cut: patch_size is None.",
+                "Write 'patch_size: []' for the whole case, cut or coarsened when it holds more.",
+            )
+        self.min_size = min_size
         self.mode = mode
         self.max_voxels = max_voxels
         self.vram_bytes_per_voxel = vram_bytes_per_voxel
         self.ram_bytes_per_voxel = ram_bytes_per_voxel
 
     def voxel_budget(self, gpu: int | None) -> int | None:
-        """``max_voxels``, or what the declared costs per voxel let GPU ``gpu`` (None: the CPU) and this rank's host
+        """``max_voxels``, or what the declared costs per pixel let GPU ``gpu`` (None: the CPU) and this rank's host
         budget hold (``konfai.utils.vram.max_voxels``); None when neither is known."""
         if self.max_voxels:
             return self.max_voxels
         from konfai.utils.vram import max_voxels
 
         return max_voxels(self.vram_bytes_per_voxel, self.ram_bytes_per_voxel, gpu)
-
-    def init(self, key: str = ""):
-        pass
 
 
 @config()

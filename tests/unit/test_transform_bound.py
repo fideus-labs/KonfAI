@@ -25,8 +25,9 @@ everything contains the truth and buys nothing.
 
 import numpy as np
 import pytest
-from konfai.data.geometry import AffineStage, DisplacementStage, bound_of
+from konfai.data.geometry import AffineStage, DisplacementStage, TransformBound, bound_of
 from konfai.utils.errors import TransformError
+from oracle_support import affine_map, euler_map, placed_image
 
 sitk = pytest.importorskip("SimpleITK")
 
@@ -36,31 +37,7 @@ SIZE = (32, 40, 48)
 
 
 def _image(oblique: bool = True) -> "sitk.Image":
-    image = sitk.GetImageFromArray(np.zeros(SIZE, np.float32))
-    image.SetSpacing((0.8, 1.2, 1.5))
-    image.SetOrigin((10.0, -5.0, 2.0))
-    if oblique:
-        a, b = np.deg2rad(20.0), np.deg2rad(15.0)
-        rz = np.array([[np.cos(a), -np.sin(a), 0.0], [np.sin(a), np.cos(a), 0.0], [0.0, 0.0, 1.0]])
-        ry = np.array([[np.cos(b), 0.0, np.sin(b)], [0.0, 1.0, 0.0], [-np.sin(b), 0.0, np.cos(b)]])
-        image.SetDirection(tuple((rz @ ry).ravel()))
-    return image
-
-
-def _euler(image: "sitk.Image") -> "sitk.Transform":
-    transform = sitk.Euler3DTransform()
-    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
-    transform.SetRotation(0.11, -0.2, 0.31)
-    transform.SetTranslation((3.0, -2.0, 1.0))
-    return transform
-
-
-def _affine(image: "sitk.Image") -> "sitk.Transform":
-    transform = sitk.AffineTransform(3)
-    transform.SetCenter(image.TransformContinuousIndexToPhysicalPoint([(s - 1) / 2 for s in image.GetSize()]))
-    transform.SetMatrix(np.array([[1.1, 0.05, 0.0], [0.0, 0.9, 0.07], [0.02, 0.0, 1.2]]).ravel())
-    transform.SetTranslation((4.0, -3.0, 2.0))
-    return transform
+    return placed_image(np.zeros(SIZE, np.float32), oblique)
 
 
 def _bspline(image: "sitk.Image", mesh: int = 6, amplitude: float = 9.0) -> "sitk.Transform":
@@ -85,14 +62,19 @@ def _world_points(image: "sitk.Image", count: int = 4000, overshoot: float = 6.0
 
 def _cases(image: "sitk.Image") -> list[tuple[str, "sitk.Transform"]]:
     return [
-        ("euler", _euler(image)),
-        ("affine", _affine(image)),
+        ("euler", euler_map(image)),
+        ("affine", affine_map(image)),
         ("bspline coarse", _bspline(image, mesh=4)),
         ("bspline fine", _bspline(image, mesh=12)),
         ("field", _field(image)),
-        ("composite affine+bspline", sitk.CompositeTransform([_affine(image), _bspline(image)])),
-        ("composite affine+euler", sitk.CompositeTransform([_affine(image), _euler(image)])),
+        ("composite affine+bspline", sitk.CompositeTransform([affine_map(image), _bspline(image)])),
+        ("composite affine+euler", sitk.CompositeTransform([affine_map(image), euler_map(image)])),
     ]
+
+
+def _reach(bound: TransformBound) -> np.ndarray:
+    """The farthest the bound lets a point go from its affine image, per axis."""
+    return np.maximum(np.abs(bound.low_xyz), np.abs(bound.high_xyz))
 
 
 @pytest.mark.parametrize("oblique", [False, True], ids=["axis-aligned", "oblique"])
@@ -102,7 +84,8 @@ def test_the_bound_contains_the_map_it_bounds(oblique: bool):
     for label, transform in _cases(image):
         bound = bound_of(decode_transform_stages(transform), 3)
         truth = np.array([transform.TransformPoint(point) for point in world])
-        excess = np.abs(truth - bound.affine.apply(world)) - bound.residual_xyz
+        residual = truth - bound.affine.apply(world)
+        excess = np.maximum(bound.low_xyz - residual, residual - bound.high_xyz)
         assert excess.max() <= 1e-9, f"{label}: the bound is short by {excess.max():.4g} mm"
 
 
@@ -114,19 +97,19 @@ def test_the_bound_is_not_vacuous(oblique: bool):
     world = _world_points(image)
     for label, transform in _cases(image):
         bound = bound_of(decode_transform_stages(transform), 3)
-        if not bound.residual_xyz.any():
+        if not _reach(bound).any():
             continue
         truth = np.array([transform.TransformPoint(point) for point in world])
         reached = np.abs(truth - bound.affine.apply(world)).max(axis=0)
-        assert (bound.residual_xyz <= 4.0 * np.maximum(reached, 1e-6)).all(), f"{label}: bound far too loose"
+        assert (_reach(bound) <= 4.0 * np.maximum(reached, 1e-6)).all(), f"{label}: bound far too loose"
 
 
 def test_a_linear_transform_is_bounded_exactly():
     image = _image()
     world = _world_points(image)
-    for transform in (_euler(image), _affine(image), sitk.TranslationTransform(3, (5.0, -1.0, 2.0))):
+    for transform in (euler_map(image), affine_map(image), sitk.TranslationTransform(3, (5.0, -1.0, 2.0))):
         bound = bound_of(decode_transform_stages(transform), 3)
-        np.testing.assert_array_equal(bound.residual_xyz, np.zeros(3))
+        np.testing.assert_array_equal(_reach(bound), np.zeros(3))
         truth = np.array([transform.TransformPoint(point) for point in world])
         np.testing.assert_allclose(bound.affine.apply(world), truth, rtol=0.0, atol=1e-9)
 
@@ -147,7 +130,7 @@ def test_probing_the_affine_part_of_a_bspline_is_worse_than_the_structural_one()
     probed = np.stack(columns, axis=1)
     truth = np.array([transform.TransformPoint(point) for point in world])
     probed_residual = np.abs(truth - (world @ probed.T + (base - probed @ centre))).max(axis=0)
-    assert (probed_residual > structural.residual_xyz).any()
+    assert (probed_residual > _reach(structural)).any()
 
 
 def test_the_bound_is_a_theorem_and_the_sampled_maximum_is_not():
@@ -158,7 +141,7 @@ def test_the_bound_is_a_theorem_and_the_sampled_maximum_is_not():
     world = _world_points(image, count=20000)
     bound = bound_of(decode_transform_stages(transform), 3)
     truth = np.array([transform.TransformPoint(point) for point in world])
-    assert np.all(np.abs(truth - world).max(axis=0) <= bound.residual_xyz + 1e-9)
+    assert np.all(np.abs(truth - world).max(axis=0) <= _reach(bound) + 1e-9)
 
 
 class TestRefusals:
@@ -212,13 +195,13 @@ class TestCompositeOrder:
             decode_transform_stages(sitk.CompositeTransform([sitk.ScaleTransform(3, (3.0,) * 3), spline])), 3
         )
         # The spline runs first, then the scale: its reach is multiplied by 3, not left alone.
-        np.testing.assert_allclose(scaled.residual_xyz, 3.0 * alone.residual_xyz, rtol=1e-9)
+        np.testing.assert_allclose(_reach(scaled), 3.0 * _reach(alone), rtol=1e-9)
 
 
 class TestInverse:
     def test_an_all_affine_map_inverts_algebraically(self):
         image = _image()
-        transform = sitk.CompositeTransform([_affine(image), _euler(image)])
+        transform = sitk.CompositeTransform([affine_map(image), euler_map(image)])
         inverse = invert_stages(decode_transform_stages(transform), 3)
         assert inverse is not None
         forward = bound_of(decode_transform_stages(transform), 3).affine
@@ -240,7 +223,7 @@ class TestDisplacementStage:
         assert isinstance(stage, DisplacementStage)
         assert stage.order == 3
         # The bound IS the sup-norm of the coefficients, per component.
-        np.testing.assert_allclose(stage.bound_xyz, np.abs(stage.values.reshape(3, -1)).max(axis=1))
+        np.testing.assert_allclose(_reach(stage.bound()), np.abs(stage.values.reshape(3, -1)).max(axis=1))
 
     def test_a_field_decodes_to_order_one_on_its_own_grid(self):
         image = _image()
@@ -251,9 +234,9 @@ class TestDisplacementStage:
         assert stage.grid.size_zyx == SIZE
 
     def test_an_affine_stage_carries_no_residual(self):
-        stages = decode_transform_stages(_euler(_image()))
+        stages = decode_transform_stages(euler_map(_image()))
         assert isinstance(stages[0], AffineStage)
-        np.testing.assert_array_equal(stages[0].bound().residual_xyz, np.zeros(3))
+        np.testing.assert_array_equal(_reach(stages[0].bound()), np.zeros(3))
 
     def test_the_end_plane_of_a_bsplines_valid_region_is_warped_as_itk_warps_it(self):
         """ITK admits a continuous index ON the valid-region end (``InsideValidRegion`` nudges it

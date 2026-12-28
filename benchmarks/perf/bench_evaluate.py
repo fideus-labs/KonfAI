@@ -22,8 +22,7 @@
 The CLI runs on a scratch copy of ``examples/Segmentation`` that keeps its shipped
 ``Predictions/SEG_BASELINE`` (the input of ``Evaluation.yml``). The ``[KonfAI] startup`` clock is
 parsed; the loop figure is the wall minus that startup, a difference and not a clock. The metric
-JSON the run writes is opened and its numbers checked finite before a time is reported. The wall and
-the peak are the metrics compared to a baseline: the startup clock prints only past one second.
+JSON the run writes is opened and its numbers checked finite before a time is reported.
 
 With a GPU (and without ``--cpu``) the same runs repeat with ``--gpu 0``: the metrics then move to the
 device, and their JSON must match the CPU one number for number before the GPU time counts.

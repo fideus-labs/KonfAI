@@ -2,10 +2,12 @@
 """The survey: its leads cover every planted defect and leave a clean case alone; `conclude` waits for them and keeps
 the verdict in line with the observations."""
 
+import numpy as np
 import pytest
 from konfai_scout.planes import box_from_dict, box_intersection
-from konfai_scout.survey import survey
+from konfai_scout.survey import _disagreement, survey
 from konfai_scout.synthetic import MAKERS
+from scipy import ndimage
 from test_tools import run, toolbox
 
 
@@ -194,3 +196,16 @@ def test_a_bone_erased_is_a_lead_though_it_lies_on_the_strongest_edges(tmp_path,
     assert any(lead.kind == "error_cluster" and "darker" in lead.reason for lead in survey(renderer))
     monkeypatch.setattr(module, "SLIP", float("inf"))  # the strongest edges dropped whole: the bone goes unseen
     assert not survey(renderer)
+
+
+def test_a_label_is_compared_in_its_own_window(monkeypatch):
+    """A map of many labels costs their windows, not the whole map once a label."""
+    truth = np.zeros((40, 40, 40), np.uint8)
+    truth[5:15, 5:15, 5:15], truth[25:35, 25:35, 25:35] = 1, 2
+    prediction = truth.copy()
+    prediction[5:9, 5:15, 5:15] = 0
+    opened, opening = [], ndimage.binary_opening
+    monkeypatch.setattr(ndimage, "binary_opening", lambda mask, **kw: opened.append(mask.shape) or opening(mask, **kw))
+    ((kind, window, _, label),) = _disagreement(prediction, truth, {}, np.ones(3))
+    assert (kind, window, label) == ("reference_only", (slice(5, 9), slice(5, 15), slice(5, 15)), 1)
+    assert opened == [(4, 10, 10)]

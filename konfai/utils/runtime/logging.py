@@ -52,16 +52,32 @@ if TYPE_CHECKING:
     # TRAIN and PREDICTION import the writer they open; TensorBoard stays out of the other workflows.
     from torch.utils.tensorboard.writer import SummaryWriter
 
+    from konfai.data.data_manager import BatchSample
+    from konfai.network.network import Network
+
 
 class NullSummaryWriter:
     """Stands in for TensorBoard's ``SummaryWriter`` when the extra is absent: every ``add_*`` and
     ``close`` call is absorbed; only the curves are lost."""
 
     def __getattr__(self, name: str):
-        def _absorb(*args, **kwargs) -> None:
-            return None
+        return lambda *args, **kwargs: None
 
-        return _absorb
+
+def summary_writer(log_dir: Path, rank: int) -> "SummaryWriter | NullSummaryWriter":
+    """The TensorBoard writer of a run. Rank 0 alone writes the curves, and a missing TensorBoard never
+    refuses the run: only the curves are lost."""
+    if rank != 0:
+        return NullSummaryWriter()
+    try:
+        from torch.utils.tensorboard.writer import SummaryWriter
+    except ImportError:
+        print(
+            "[KonfAI] TensorBoard is not installed: no curves or images will be logged"
+            " (pip install konfai[tensorboard] to keep them)."
+        )
+        return NullSummaryWriter()
+    return SummaryWriter(log_dir=log_dir)
 
 
 def _log_signal_format(array: np.ndarray) -> dict[str, np.ndarray]:
@@ -81,24 +97,17 @@ def _log_image_format(array: np.ndarray) -> np.ndarray:
     b = -np.min(array)
     if (np.max(array) + b) > 0:
         return (array + b) / (np.max(array) + b)
-    else:
-        return 0 * array
+    return 0 * array
 
 
 def _log_images_format(array: np.ndarray) -> np.ndarray:
-    result = []
-    for n in range(array.shape[0]):
-        result.append(_log_image_format(array[n]))
-    return np.stack(result, axis=0)
+    return np.stack([_log_image_format(image) for image in array], axis=0)
 
 
 def _log_video_format(array: np.ndarray) -> np.ndarray:
-    result_list = []
-    for t in range(array.shape[1]):
-        result_list.append(_log_images_format(array[:, t, ...]))
-    result = np.stack(result_list, axis=1)
+    result = np.stack([_log_images_format(array[:, t]) for t in range(array.shape[1])], axis=1)
 
-    # [B, T, C, Y, X]: the channels (axis 2) become the three colours of each sample's frame.
+    # [B, T, C, Y, X]: the channels (axis 2) become the three colors of each sample's frame.
     nb_channel = result.shape[2]
     if nb_channel < 3:
         channel_split = [result[:, :, :1] for i in range(3)]
@@ -150,6 +159,30 @@ class DataLog(Enum):
             return tb.add_audio(name, _log_image_format(layer), it)
         else:
             raise ValueError(f"Unsupported DataLog type: {self}")
+
+
+def draw_data_log(
+    data_log: dict[str, tuple[DataLog, int]],
+    tb: "SummaryWriter | NullSummaryWriter",
+    prefix: str,
+    batch_sample: "BatchSample",
+    models: "dict[str, Network]",
+    it: int,
+) -> None:
+    """Draw the targets of ``data_log`` under ``prefix``: a group from the batch, a layer from each of ``models``,
+    named with the suffix that keys it."""
+    layers = []
+    for name, (draw, count) in data_log.items():
+        if name in batch_sample:
+            draw(tb, f"{prefix}/{name}", batch_sample[name].tensor[:count].detach().cpu().numpy(), it)
+        else:
+            layers.append(name)
+    if layers:
+        inputs = [item.tensor for item in batch_sample.values() if item.is_input]
+        for suffix, model in models.items():
+            for name, layer, _ in model.get_layers(inputs, layers):
+                draw, count = data_log[name]
+                draw(tb, f"{prefix}/{name}{suffix}", layer[:count].detach().cpu().numpy(), it)
 
 
 def _bar_key(line: str) -> str:
@@ -249,7 +282,8 @@ class MinimalLog:
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         # The throttled frames are emitted here, so the sink ends on the bar's final state.
-        self._mirror_emit_pending()
+        if held := self._mirror_take_pending():
+            self._mirror_write(held)
         if self._owns_handler:
             logging.getLogger("konfai").removeHandler(_CONSOLE_HANDLER)
         warnings.showwarning = self._show_warning_bak
@@ -314,7 +348,7 @@ class MinimalLog:
 
     def isatty(self) -> bool:
         """Never a terminal to whoever writes here: what is mirrored is folded for a log. A library that asks its
-        stream (a server's log formatter choosing its colours) is answered, where the missing method raised."""
+        stream (a server's log formatter choosing its colors) is answered, where the missing method raised."""
         return False
 
     def _mirror_take_pending(self, exclude: str | None = None) -> str:
@@ -324,11 +358,6 @@ class MinimalLog:
         lines = [line for key, line in self._mirror_pending.items() if key != exclude]
         self._mirror_pending.clear()
         return "".join(f"{line}\n" for line in lines)
-
-    def _mirror_emit_pending(self) -> None:
-        held = self._mirror_take_pending()
-        if held:
-            self._mirror_write(held)
 
     def fileno(self):
         if sys.__stdout__ is None:
@@ -343,14 +372,12 @@ class Log(MinimalLog):
 
     def __init__(self, name: str, rank: int) -> None:
         super().__init__(rank)
-        if konfai_state() == "PREDICTION":
-            path = predictions_directory()
-        elif konfai_state() == "EVALUATION":
-            path = evaluations_directory()
-        elif konfai_state() == "TRANSFORM":
-            path = transforms_directory()
-        else:
-            path = statistics_directory()
+        directories = {
+            "PREDICTION": predictions_directory,
+            "EVALUATION": evaluations_directory,
+            "TRANSFORM": transforms_directory,
+        }
+        path = directories.get(konfai_state(), statistics_directory)()
         # ``name`` is train_name from the config; it must stay inside the run's output directory.
         self.log_path = path / name
         if not self.log_path.resolve().is_relative_to(path.resolve()):
@@ -446,13 +473,13 @@ class TensorBoard:
         if "KONFAI_TENSORBOARD_PORT" in os.environ:
             tensorboard_exe = shutil.which("tensorboard")
             if tensorboard_exe is None:
-                raise RuntimeError("TensorBoard executable not found in PATH.")
+                raise ConfigError("KONFAI_TENSORBOARD_PORT is set, and no 'tensorboard' executable is on PATH.")
 
             logdir = predictions_directory() if konfai_state() == "PREDICTION" else statistics_directory() / self.name
 
-            port = os.environ.get("KONFAI_TENSORBOARD_PORT")
-            if not port or not port.isdigit():
-                raise ValueError("Invalid or missing KONFAI_TENSORBOARD_PORT.")
+            port = os.environ["KONFAI_TENSORBOARD_PORT"]
+            if not port.isdigit():
+                raise ConfigError(f"KONFAI_TENSORBOARD_PORT={port!r} is not a port number.")
 
             # TensorBoard has no authentication: the network is opened only on an explicit address.
             host = os.environ.get("KONFAI_TENSORBOARD_HOST") or "127.0.0.1"

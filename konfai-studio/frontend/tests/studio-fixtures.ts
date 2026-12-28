@@ -4,7 +4,7 @@ import type { JobStream, RunFeed } from "../src/useJobStream";
 
 export function finishedRun(run: string, kind: string): RunFeed {
   return { key: `${run} ${kind}`, run, kind, base: `${kind === "evaluation" ? "Evaluations" : "Statistics"}/${run}`,
-    data: "", outputs: [], status: "done", startedAt: 0, series: {}, controls: [], live: null };
+    data: "", outputs: [], status: "done", series: {}, controls: [], live: null };
 }
 
 export function idleStream(runs: RunFeed[] = []): JobStream {
@@ -26,13 +26,13 @@ export async function studioRoutes(page: Page) {
     if (path === "/api/live") return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
     const bodies: Record<string, unknown> = {
       "/api/auth": { required: false, authenticated: true },
-      "/api/health": { agent: "ready", tools: 50 },
+      "/api/health": { tools: 50 },
       "/api/sessions": { sessions: ["S"], titles: { S: "Lung study" }, datasets: {} },
       "/api/sessions/status": { statuses: {} },
       "/api/system": { gpus: [], ram: null, cpu: null },
       "/api/llm": { current: "claude-code", model: "", options: [{ id: "claude-code", label: "Claude Code", detail: "", available: true, models: [] }] },
       "/api/apps": { apps: [] },
-      "/api/device": { devices: {}, default: "auto" },
+      "/api/device": { devices: {} },
       "/api/datasets": { datasets: [] },
       "/api/chat/history": { messages: [] },
       "/api/experiment": { checkpoints: [], predictions: [], jobs: [] },

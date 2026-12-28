@@ -21,6 +21,7 @@ import torch
 import torch.nn.functional as F
 from konfai.data.patching import ModelPatch
 from konfai.network import blocks, network
+from konfai.utils.errors import ConfigError
 
 # Reference ConvNeXt checkpoint URLs and the (depths, dims) that reproduce them:
 # convnext_tiny_1k:  https://dl.fbaipublicfiles.com/convnext/convnext_tiny_1k_224_ema.pth
@@ -62,23 +63,17 @@ class LayerNorm(torch.nn.Module):
             u = x.mean(1, keepdim=True)
             s = (x - u).pow(2).mean(1, keepdim=True)
             x = (x - u) / torch.sqrt(s + self.eps)
-            if len(x.shape) == 3:
-                x = self.weight[:, None] * x + self.bias[:, None]
-            elif len(x.shape) == 4:
-                x = self.weight[:, None, None] * x + self.bias[:, None, None]
-            else:
-                x = self.weight[:, None, None, None] * x + self.bias[:, None, None, None]
-            return x
+            per_channel = (-1, *[1] * (x.ndim - 2))
+            return self.weight.view(per_channel) * x + self.bias.view(per_channel)
 
     def extra_repr(self):
         return f"normalized_shape={self.normalized_shape}, eps={self.eps}, data_format={self.data_format})"
 
 
 class DropPath(torch.nn.Module):
-    def __init__(self, drop_prob: float = 0.0, scale_by_keep: bool = True):
+    def __init__(self, drop_prob: float = 0.0):
         super().__init__()
         self.drop_prob = drop_prob
-        self.scale_by_keep = scale_by_keep
 
     def forward(self, x):
         if self.drop_prob == 0.0 or not self.training:
@@ -86,7 +81,7 @@ class DropPath(torch.nn.Module):
         keep_prob = 1 - self.drop_prob
         shape = (x.shape[0],) + (1,) * (x.ndim - 1)
         random_tensor = x.new_empty(shape).bernoulli_(keep_prob)
-        if keep_prob > 0.0 and self.scale_by_keep:
+        if keep_prob > 0.0:
             random_tensor.div_(keep_prob)
         return x * random_tensor
 
@@ -99,7 +94,7 @@ class LayerScaler(torch.nn.Module):
         super().__init__()
         self.init_value = init_value
         # Per-channel scale broadcast over `dim` spatial axes: (C, 1, ..., 1). Sizing it for `dim`
-        # keeps 2-D behaviour (C, 1, 1) identical while making 3-D (C, 1, 1, 1) broadcast against
+        # keeps 2-D behavior (C, 1, 1) identical while making 3-D (C, 1, 1, 1) broadcast against
         # [B, C, D, H, W] instead of pairing C against the depth axis and crashing when D != C.
         self.gamma = torch.nn.Parameter(torch.ones((dimensions,) + (1,) * dim) * init_value)
 
@@ -189,6 +184,11 @@ class ConvNextEncoder(network.ModuleArgsDict):
         dim: int,
     ):
         super().__init__()
+        if len(widths) != len(depths):
+            raise ConfigError(
+                f"ConvNeXt expects one width per stage, got {len(widths)} widths for {len(depths)} depths.",
+                "Give 'widths' and 'depths' the same length.",
+            )
         self.add_module(
             "ConvNextStem",
             ConvNextStem(in_channels, widths[0], dim=dim),
@@ -259,7 +259,7 @@ class ConvNeXt(network.Network):
             "default|ReduceLROnPlateau": network.LRSchedulersLoader(0)
         },
         outputs_criterions: dict[str, network.TargetCriterionsLoader] = {"Head": network.TargetCriterionsLoader()},
-        patch: ModelPatch = ModelPatch(),
+        patch: ModelPatch | None = None,
         dim: int = 3,
         in_channels: int = 1,
         depths: list[int] = [3, 3, 27, 3],

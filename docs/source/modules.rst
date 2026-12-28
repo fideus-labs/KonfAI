@@ -9,7 +9,7 @@ is partial: `konfai.data`, `konfai.metric` and `konfai.network` are complete, an
 (the weights bridge behind `Model.pretrained_from`). `konfai.models.**`, a few
 `konfai.utils` helpers (`runtime`, `model_builder`, `ome_zarr`, `dicom`, `vram`,
 `live_control`, `catalog`) and `konfai.export` have no page yet. Read them from
-the source until they do; `konfai list models` prints the model catalog.
+the source until they do; `konfai list model` prints the model catalog.
 
 .. toctree::
    :maxdepth: 4

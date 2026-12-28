@@ -22,13 +22,14 @@ import copy
 import math
 import sys
 from collections import OrderedDict, defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, cast
 
 import torch
 
 from konfai.data.reduction import Reduction, _Running
-from konfai.network.network import Network
+from konfai.network.network import Network, load_checkpoint, stock_loader
 from konfai.utils import vram
 from konfai.utils.errors import PredictorError
 from konfai.utils.kept import MEMBER
@@ -53,13 +54,6 @@ def _colocate_loaded_modules(model: torch.nn.Module) -> None:
             sub.to(target)
 
 
-def _stock_loader(model: Network) -> bool:
-    """Whether ``model`` loads through ``Network.load``: a class that overrides ``load`` owns its format."""
-    from konfai.network.network.network import MinimalModel
-
-    return getattr(type(model), "load", None) in (Network.load, MinimalModel.load)
-
-
 def _member_weights(model: Network) -> list[torch.Tensor]:
     """The tensors a stock load writes: every parameter and persistent buffer of the graph."""
     return [
@@ -70,30 +64,11 @@ def _member_weights(model: Network) -> list[torch.Tensor]:
     ]
 
 
-def _require_weights_entry(model: Network, state: dict[str, Any], source: dict[str, Any] | Path | str) -> None:
-    """Refuse a checkpoint the stock loader would take no weights from.
-
-    ``Network.load`` reads weights from a KonfAI checkpoint's ``Model`` entry and is silent without
-    one. A model whose class overrides ``load`` owns its format, and a weightless model loads nothing.
-    """
-    if not _stock_loader(model) or not any(True for _ in model.parameters()):
-        return
-    if "Model" in state:
-        return
-    keys = sorted(str(key) for key in state)[:12]
-    raise PredictorError(
-        f"Checkpoint '{source}' holds no 'Model' entry (top-level keys: {keys}): not a KonfAI checkpoint, "
-        f"so '{model.get_name()}' would predict with its constructor weights.",
-        "Give a checkpoint a KonfAI TRAIN wrote, or a model class whose 'load' reads this format. "
-        "To predict from EMA weights alone, export their network entries under 'Model'.",
-    )
-
-
 def _inference_entries(model: Network, state: dict[str, Any]) -> dict[str, Any]:
     """What the host cache keeps of a checkpoint: the weights inference reads, dropping the optimizer
     state a training checkpoint carries beside them. A model whose class owns its ``load`` keeps the
-    file whole."""
-    if not _stock_loader(model):
+    file whole, as does one without weights, for its refusal to say what it holds."""
+    if not stock_loader(model) or "Model" not in state:
         return state
     # The composite calls load(..., ema=False): even when present, Model_EMA is never read.
     return {key: value for key, value in state.items() if key == "Model"}
@@ -149,11 +124,7 @@ def _checkpoint_bytes(value: Any) -> int | None:
             return size
         if isinstance(item, (list, tuple, set, frozenset)):
             return size + sum(visit(child) for child in item)
-        if item is None or isinstance(
-            item, (bool, int, float, complex, str, bytes, bytearray, torch.dtype, torch.device)
-        ):
-            return size
-        raise TypeError(type(item).__name__)
+        return size
 
     try:
         return visit(value)
@@ -196,10 +167,10 @@ class ModelComposite(Network):
         self._loaded = False  # load() has run: distinguishes "not loaded yet" from "loaded, weightless"
         self._loaded_state_index: int | None = None
         self._cache_limit_bytes = int(checkpoint_cache_gib * 1024**3)
-        self._state_cache: OrderedDict[int, dict[str, Any]] = OrderedDict()
+        self._state_cache: dict[int, dict[str, Any]] = {}
         self._state_cache_bytes = 0
-        self._cache_entry_bytes: dict[int, int] = {}
-        self._state_stamps: dict[int, tuple[int, int, int, int, int] | None] = {}
+        #: Each member's file as :meth:`load` found it: the run keeps the weights it began with.
+        self._state_stamps: list[tuple[int, int, int, int] | None] = []
         #: Each resident member's weights, in ``_weights`` order; ``None`` while members load per forward.
         self._resident: dict[int, list[torch.Tensor]] | None = None
         #: The model's tensors a member's weights take the place of.
@@ -226,56 +197,43 @@ class ModelComposite(Network):
         return safe_torch_load(source, torch.device("cpu"), mmap=True)
 
     @staticmethod
-    def _source_stamp(source: dict[str, Any] | Path | str) -> tuple[int, int, int, int, int] | None:
+    def _source_stamp(source: dict[str, Any] | Path | str) -> tuple[int, int, int, int] | None:
+        """What tells a file rewritten; not its change time, which a hard link to it moves (an app's workspace)."""
         if isinstance(source, dict) or (isinstance(source, str) and source.startswith("https://")):
             return None
-        stat = Path(source).stat()
-        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+        try:
+            stat = Path(source).stat()
+        except FileNotFoundError:
+            return None
+        return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
-    def _drop_cached_state(self, index: int) -> None:
-        self._state_cache.pop(index, None)
-        self._state_cache_bytes -= self._cache_entry_bytes.pop(index, 0)
-
-    def _cache_state(self, index: int, state: dict[str, Any], *, replace: bool) -> None:
+    def _cache_state(self, index: int, state: dict[str, Any]) -> None:
         if isinstance(self._state_sources[index], dict):
             # Already charged as a resident source; this second reference owns no new payload.
             self._state_cache[index] = state
             return
+        # Members only take free room, which keeps those held hot across a cyclic ensemble.
         size = _checkpoint_bytes(state)
-        if size is None or size > self._cache_limit_bytes:
-            return
-        # New members only take free room, keeping the resident subset hot across a cyclic ensemble.
-        # A cached file that changed size may evict the least recently used reloadable entries.
-        if replace:
-            for victim in list(self._state_cache):
-                if self._state_cache_bytes + size <= self._cache_limit_bytes:
-                    break
-                if victim in self._cache_entry_bytes:
-                    self._drop_cached_state(victim)
-        if self._state_cache_bytes + size <= self._cache_limit_bytes:
+        if size is not None and self._state_cache_bytes + size <= self._cache_limit_bytes:
             self._state_cache[index] = state
-            self._cache_entry_bytes[index] = size
             self._state_cache_bytes += size
 
     def _ensure_model_loaded(self, index: int) -> Network:
         model = self._get_model()
-        source = self._state_sources[index]
-        stamp = self._source_stamp(source)
-        changed = index in self._state_stamps and self._state_stamps[index] != stamp
-        replace = changed and index in self._state_cache
-        if changed:
-            self._drop_cached_state(index)
-            if self._resident is not None:
-                self._resident.pop(index, None)
-            if self._loaded_state_index == index:
-                self._loaded_state_index = None
-        if index in self._state_cache:
-            self._state_cache.move_to_end(index)
+        if self._loaded_state_index == index:
+            return model
         resident = self._resident.get(index) if self._resident is not None else None
-        if self._loaded_state_index != index and resident is not None:
+        if resident is not None:
             for tensor, weights in zip(self._weights, resident, strict=True):
                 tensor.data = weights
-        elif self._loaded_state_index != index:
+        else:
+            source = self._state_sources[index]
+            stamp = self._source_stamp(source)
+            if self._state_stamps[index] != stamp:
+                raise PredictorError(
+                    f"Checkpoint '{source}' changed or was removed since the prediction began.",
+                    "A training that still runs rewrites its checkpoints: predict with a copy, or once it is over.",
+                )
             state = self._state_cache.get(index)
             if state is None:
                 state = self._read_state_source(source)
@@ -283,36 +241,21 @@ class ModelComposite(Network):
                     raise PredictorError(f"Checkpoint '{source}' changed while being read; retry prediction.")
                 # Checkpoints are keyed by the base model name, not by the streamed ensemble suffix.
                 model.set_name(self._base_model_name)
-                _require_weights_entry(model, state, source)
                 state = _inference_entries(model, state)
-                self._cache_state(index, state, replace=replace)
-            self._state_stamps[index] = stamp
+                self._cache_state(index, state)
             if self._resident:
                 # The model holds a resident member's weights: this member loads into a copy of its own.
                 with torch.inference_mode(False):
                     for tensor in self._weights:
                         tensor.data = tensor.data.clone()
             model.set_name(self._base_model_name)
-            try:
-                model.load(state, init=False)
-            except RuntimeError as error:
-                # The stock loader's strict load: a checkpoint of another architecture.
-                if not _stock_loader(model) or isinstance(error, torch.cuda.OutOfMemoryError):
-                    raise
-                named = "The in-memory checkpoint" if isinstance(source, dict) else f"Checkpoint '{source}'"
-                raise PredictorError(
-                    f"{named} does not fit the model this configuration builds.",
-                    str(error).strip(),
-                    f"Predictor.Model.{self._base_model_name} must declare the architecture the checkpoint"
-                    " was trained with: the same parameters as in the training Config.yml.",
-                ) from error
+            load_checkpoint(model, state, source, PredictorError, init=False)
             # A custom load() may append modules on CPU: co-locate them with the placed model.
             _colocate_loaded_modules(model)
             if self._resident is not None:
                 self._resident[index] = [tensor.data for tensor in self._weights]
-        if self._loaded_state_index != index:
-            model.set_name(f"{self._base_model_name}_{index}")
-            self._loaded_state_index = index
+        model.set_name(f"{self._base_model_name}_{index}")
+        self._loaded_state_index = index
         return model
 
     def keep_resident(self) -> bool:
@@ -326,7 +269,7 @@ class ModelComposite(Network):
         model = self._get_model()
         if (
             len(self._state_sources) < 2
-            or not _stock_loader(model)
+            or not stock_loader(model)
             or any(
                 type(network).initialized is not Network.initialized
                 for network in model.modules()
@@ -385,7 +328,7 @@ class ModelComposite(Network):
         finally:
             MEMBER.reset(running)
 
-    def load(self, state_sources: list[dict[str, Any] | Path | str]):
+    def load(self, state_sources: Sequence[dict[str, Any] | Path | str]):
         """
         Load weights for each sub-model in the composite from the corresponding state dictionaries.
 
@@ -406,7 +349,6 @@ class ModelComposite(Network):
         model = self._get_model()
         for source in state_sources:
             if isinstance(source, dict):
-                _require_weights_entry(model, source, "in-memory checkpoint")
                 source = _inference_entries(model, source)
                 size = _checkpoint_bytes(source)
                 if size is None or resident_bytes + size > self._cache_limit_bytes:
@@ -422,10 +364,9 @@ class ModelComposite(Network):
         self._state_sources = sources
         self._loaded = True
         self._loaded_state_index = None
-        self._state_cache = OrderedDict()
+        self._state_cache = {}
         self._state_cache_bytes = resident_bytes
-        self._cache_entry_bytes = {}
-        self._state_stamps = {}
+        self._state_stamps = [self._source_stamp(source) for source in sources]
         self.release_resident()
         if len(self._state_sources) == 1:
             self._ensure_model_loaded(0)

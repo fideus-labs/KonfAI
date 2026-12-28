@@ -30,7 +30,7 @@ from konfai.data.transform import (
     Resample,
 )
 from konfai.data.transform.resample import _itk_picks_as_the_walk
-from konfai.utils.dataset import Attribute
+from konfai.utils.dataset import Attribute, Dataset
 from oracle_support import geometry
 
 sitk = pytest.importorskip("SimpleITK")
@@ -114,24 +114,42 @@ _PERMUTED = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]])
 _PERMUTED_ORIGIN, _PERMUTED_SPACING = [-11.3, 5.9, 3.3], [0.77, 1.31, 2.05]
 _PERMUTED_SHAPE = (19, 23, 29)
 # The same axes tilted by three degrees about x: an oblique acquisition. Resample's target keeps the
-# source's direction, so the map between their indices is still a scale and a shift per axis in
-# exact arithmetic, with the same ties to decide.
+# source's direction, so the map between their indices is still a scale and a shift per axis, with
+# the same ties to decide, and is read one axis at a time.
 _TILT = np.deg2rad(3.0)
 _OBLIQUE = (
     np.array([[1.0, 0.0, 0.0], [0.0, np.cos(_TILT), -np.sin(_TILT)], [0.0, np.sin(_TILT), np.cos(_TILT)]]) @ _PERMUTED
 )
-# An axial grid whose direction carries float noise off the diagonal: not exactly diagonal, so off the
-# separable path, and read as an oblique grid is.
+# An axial grid whose direction carries float noise off the diagonal: not exactly diagonal, and read
+# as an oblique grid is.
 _NOISY_AXIAL = np.diag([-1.0, -1.0, 1.0]) + 1e-9 * np.random.default_rng(1).normal(size=(3, 3))
 _DIRECTIONS = {"permuted": _PERMUTED, "oblique": _OBLIQUE, "noisy-axial": _NOISY_AXIAL}
 
 
 def _permuted_case(tmp_path, volume: np.ndarray, direction: np.ndarray = _PERMUTED):
-    from konfai.utils.dataset import Dataset
-
     dataset = Dataset(tmp_path / "Dataset", "mha")
     dataset.write("Case", "CASE", volume, geometry(_PERMUTED_ORIGIN, _PERMUTED_SPACING, direction))
     return dataset
+
+
+# A quarter turn about z between two grids: their axes are each other's, permuted and flipped.
+_QUARTER = np.array([[0.0, -1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _turned(dataset, direction: np.ndarray, shape=_PERMUTED_SHAPE, factor: float = 0.5, **request) -> Resample:
+    """A resample of the case onto its own box at ``factor`` times its spacing, on axes a quarter turn
+    about z away. The two grids share no direction, so the map between their indices is walked as ITK
+    walks it, and at half or twice the spacing every other voxel of one still lies EXACTLY half-way
+    between two voxels of the other."""
+    z, y, x = shape
+    spacing = np.asarray(_PERMUTED_SPACING)
+    origin = np.asarray(_PERMUTED_ORIGIN) + direction @ (spacing * [x - 1, 0, 0])
+    header = geometry(origin, spacing[[1, 0, 2]] * factor, direction @ _QUARTER)
+    extent = [round(size / factor) for size in (z, x, y)]
+    dataset.write("Reference", "CASE", np.zeros((1, *extent), np.uint8), header)
+    stage = Resample(reference="CASE", reference_group="Reference", **request)
+    stage.set_datasets([dataset])
+    return stage
 
 
 def _streamed(dataset, stage: Resample, rows: int) -> np.ndarray:
@@ -161,17 +179,17 @@ def _streamed(dataset, stage: Resample, rows: int) -> np.ndarray:
 @pytest.mark.parametrize("interpolation", ["nearest", "linear"])
 @pytest.mark.parametrize(
     "request_grid",
-    [{"spacing": [0.385, 0.655, 1.025], "align": "origin"}, {"shape": [40, 9, 0], "align": "origin"}],
-    ids=["half-spacing", "shape"],
+    [{"spacing": [0.385, 0.655, 1.025], "align": "origin"}, {"shape": [40, 9, 0], "align": "origin"}, None],
+    ids=["half-spacing", "shape", "turned"],
 )
 @pytest.mark.parametrize("direction", list(_DIRECTIONS))
-def test_a_permuted_or_oblique_grid_streams_what_simpleitk_resamples(
-    tmp_path, monkeypatch, direction: str, request_grid: dict, interpolation: str, route: str
+def test_a_permuted_or_oblique_grid_streams_what_the_whole_volume_holds(
+    tmp_path, monkeypatch, direction: str, request_grid: dict | None, interpolation: str, route: str
 ) -> None:
-    """Region by region, a case on a permuted or oblique grid holds what the whole volume holds, which
-    is what ``sitk.Resample`` holds: the same voxel picked on every half-voxel tie, the same fill on
-    the far face, the same blend, whatever the budget. The device route (the torch walk, which a host
-    without ITK's filter also takes) holds it too."""
+    """Region by region, a case on a permuted or oblique grid holds what the whole volume holds: the
+    same voxel picked on every half-voxel tie, the same fill on the far face, the same blend, whatever
+    the budget. Onto a grid of another direction that is what ``sitk.Resample`` holds, and the device
+    route (the torch walk, which a host without ITK's filter also takes) holds it too."""
     if route == "device":
         monkeypatch.setattr("konfai.data.transform.resample.sitk", None)
     rng = np.random.default_rng(7)
@@ -182,14 +200,19 @@ def test_a_permuted_or_oblique_grid_streams_what_simpleitk_resamples(
     dataset = _permuted_case(tmp_path, volume, _DIRECTIONS[direction])
     attribute = geometry(_PERMUTED_ORIGIN, _PERMUTED_SPACING, _DIRECTIONS[direction])
 
+    def stage() -> Resample:
+        if request_grid is None:
+            return _turned(dataset, _DIRECTIONS[direction], interpolation=interpolation, fill=9.0)
+        return Resample(**request_grid, interpolation=interpolation, fill=9.0)
+
     landed = Attribute(attribute)
-    stage = Resample(**request_grid, interpolation=interpolation, fill=9.0)
-    whole = stage("CASE", torch.from_numpy(volume.copy()), landed).numpy()
-    got = _streamed(dataset, Resample(**request_grid, interpolation=interpolation, fill=9.0), rows=3)
+    whole = stage()("CASE", torch.from_numpy(volume.copy()), landed).numpy()
+    got = _streamed(dataset, stage(), rows=3)
 
     differ = int((got != whole).sum())
     assert differ == 0, f"{differ} of {got.size} voxels streamed differ from the whole volume"
-    _as_simpleitk(whole[0], lambda: _permuted_reference(volume, attribute, landed, whole.shape[1:], interpolation))
+    if request_grid is None:
+        _as_simpleitk(whole[0], lambda: _permuted_reference(volume, attribute, landed, whole.shape[1:], interpolation))
 
 
 @pytest.mark.parametrize(
@@ -214,8 +237,6 @@ def test_an_axis_aligned_label_map_streams_its_ties_as_the_whole_volume(
     """At half the spacing on ``align: origin``, or twice it on the default extent, target voxels lie
     EXACTLY half-way between source voxels. A region reads them on the whole grid's own indices, so
     it picks the voxel the whole volume picks, whatever the budget cuts."""
-    from konfai.utils.dataset import Dataset
-
     labels = np.random.default_rng(11).integers(0, 250, size=shape).astype(np.uint8)[None]
     dataset = Dataset(tmp_path / "Dataset", "mha")
     dataset.write("Case", "CASE", labels, geometry(*header))
@@ -255,7 +276,7 @@ def _permuted_reference(
 
 @pytest.mark.parametrize("precision", ["exact", "fast"])
 @pytest.mark.parametrize("interpolation", ["nearest", "linear"])
-def test_a_permuted_grid_streams_what_simpleitk_resamples_whatever_the_values(
+def test_a_turned_grid_streams_what_simpleitk_resamples_whatever_the_values(
     tmp_path, interpolation: str, precision: str
 ) -> None:
     """A NaN or an infinity on a tap the blend gives no weight stays out of the value, as ITK's
@@ -270,27 +291,27 @@ def test_a_permuted_grid_streams_what_simpleitk_resamples_whatever_the_values(
     volume[0].flat[spots[80:]] = -np.inf
     dataset = _permuted_case(tmp_path, volume)
     attribute = geometry(_PERMUTED_ORIGIN, _PERMUTED_SPACING, _PERMUTED)
-    request = {"spacing": [0.385, 0.655, 1.025], "align": "origin", "interpolation": interpolation}
+    request = {"interpolation": interpolation, "fill": 9.0, "precision": precision}
 
     landed = Attribute(attribute)
-    whole = Resample(**request, fill=9.0, precision=precision)("CASE", torch.from_numpy(volume.copy()), landed).numpy()
-    got = _streamed(dataset, Resample(**request, fill=9.0, precision=precision), rows=3)
+    whole = _turned(dataset, _PERMUTED, **request)("CASE", torch.from_numpy(volume.copy()), landed).numpy()
+    got = _streamed(dataset, _turned(dataset, _PERMUTED, **request), rows=3)
 
     np.testing.assert_array_equal(got, whole)
     _as_simpleitk(whole[0], lambda: _permuted_reference(volume, attribute, landed, whole.shape[1:], interpolation))
 
 
-def test_a_permuted_mask_resamples_as_the_same_mask_in_bytes() -> None:
+def test_a_turned_mask_resamples_as_the_same_mask_in_bytes(tmp_path) -> None:
     """ITK has no boolean pixel, so a bool mask takes the torch walk on the host where its uint8 twin
-    takes ITK's filter: on a permuted grid both pick the same voxel on every half-voxel tie, whole
+    takes ITK's filter: onto a turned grid both pick the same voxel on every half-voxel tie, whole
     and region by region."""
     mask = torch.from_numpy(np.random.default_rng(5).random(_PERMUTED_SHAPE) > 0.5)[None]
     attribute = geometry(_PERMUTED_ORIGIN, _PERMUTED_SPACING, _PERMUTED)
-    request = {"spacing": [0.385, 0.655, 1.025], "align": "origin"}
+    dataset = Dataset(tmp_path / "Dataset", "mha")
 
-    stage = Resample(**request)
+    stage = _turned(dataset, _PERMUTED)
     whole = stage("CASE", mask.clone(), Attribute(attribute))
-    as_bytes = Resample(**request)("CASE", mask.to(torch.uint8), Attribute(attribute))
+    as_bytes = _turned(dataset, _PERMUTED)("CASE", mask.to(torch.uint8), Attribute(attribute))
     extent = list(whole.shape[1:])
     regions = torch.cat(
         [
@@ -321,26 +342,34 @@ _CUDA = pytest.param("cuda", marks=pytest.mark.skipif(not torch.cuda.is_availabl
 
 @pytest.mark.parametrize("fill", [9.0, -1.0])
 @pytest.mark.parametrize("route", ["host", "device", _CUDA])
-@pytest.mark.parametrize("direction", ["aligned", "permuted", "oblique"])
+@pytest.mark.parametrize("direction", ["aligned", "permuted", "oblique", "turned"])
 @pytest.mark.parametrize("dtype", _DTYPES, ids=lambda dtype: np.dtype(dtype).name)
-def test_a_nearest_resample_serves_every_dtype(monkeypatch, dtype, direction: str, route: str, fill: float) -> None:
+def test_a_nearest_resample_serves_every_dtype(
+    tmp_path, monkeypatch, dtype, direction: str, route: str, fill: float
+) -> None:
     """A nearest pick copies voxels in their own dtype and fills the far face in it, the fill cast as
     ITK casts it (-1 is 255 in a uint8 volume). torch has no fill of its own for uint16, uint32 or
     uint64, which is what a microscope stores, and on CUDA no index either. Whole and region by region,
-    every dtype resamples as the same values do in float64, cast; off the separable path, as
-    ``sitk.Resample`` does, or, where ITK has no such pixel (bool, float16), as the same values in a
-    wider dtype. A CUDA device picks the voxels the host picks: it divides by a Python scalar through
-    its reciprocal, one bit off, which moved the half-voxel ties of this grid."""
+    every dtype resamples as the same values do in float64, cast; onto a turned grid, off the
+    separable path, as ``sitk.Resample`` does, or, where ITK has no such pixel (bool, float16), as the
+    same values in a wider dtype. A CUDA device picks the voxels the host picks: it divides by a Python
+    scalar through its reciprocal, one bit off, which moved the half-voxel ties of this grid."""
     if route != "host":
         monkeypatch.setattr("konfai.data.transform.resample.sitk", None)
     place = torch.Tensor.cuda if route == "cuda" else torch.Tensor.cpu
     shape = (7, 9, 11)
     values = np.random.default_rng(17).integers(0, 120, size=shape)[None]
     volume = values.astype(dtype)
-    attribute = geometry(_PERMUTED_ORIGIN, _PERMUTED_SPACING, {"aligned": _ALIGNED, **_DIRECTIONS}[direction])
-    request = {"spacing": [0.385, 0.655, 1.025], "align": "origin", "interpolation": "nearest", "fill": fill}
+    directions = {"aligned": _ALIGNED, "turned": _PERMUTED, **_DIRECTIONS}
+    attribute = geometry(_PERMUTED_ORIGIN, _PERMUTED_SPACING, directions[direction])
+    request = {"interpolation": "nearest", "fill": fill}
 
-    stage = Resample(**request)
+    def resample() -> Resample:
+        if direction == "turned":
+            return _turned(Dataset(tmp_path / "Dataset", "mha"), _PERMUTED, shape, **request)
+        return Resample(spacing=[0.385, 0.655, 1.025], align="origin", **request)
+
+    stage = resample()
     landed = Attribute(attribute)
     whole = stage("CASE", place(torch.from_numpy(volume.copy())), landed).cpu()
     extent = list(whole.shape[1:])
@@ -357,13 +386,13 @@ def test_a_nearest_resample_serves_every_dtype(monkeypatch, dtype, direction: st
         dim=1,
     ).cpu()
 
-    wide = Resample(**request)("CASE", torch.from_numpy(values.astype(np.float64)), Attribute(attribute))
+    wide = resample()("CASE", torch.from_numpy(values.astype(np.float64)), Attribute(attribute))
 
     assert whole.dtype == regions.dtype == torch.from_numpy(volume).dtype
     assert torch.equal(regions, whole)
     assert torch.equal(whole, wide.to(whole.dtype))
-    if direction != "aligned":
-        # Two axis-aligned grids are read by the separable path, whose ties are its own, not ITK's.
+    if direction == "turned":
+        # Two grids of one direction are read by the separable path, whose ties are its own, not ITK's.
         twin = {np.bool_: np.uint8, np.float16: np.float32}.get(dtype, dtype)
         _as_simpleitk(
             whole[0].numpy(),
@@ -389,24 +418,29 @@ def _inverse_streamed(stage: Resample, held: torch.Tensor, case: Attribute, rows
 @pytest.mark.parametrize("interpolation", ["nearest", "linear"])
 @pytest.mark.parametrize(
     "request_grid",
-    [{"spacing": [1.54, 2.62, 4.1], "align": "origin"}, {"spacing": [1.0, 1.0, 3.0]}],
-    ids=["double-spacing", "other-spacing"],
+    [{"spacing": [1.54, 2.62, 4.1], "align": "origin"}, {"spacing": [1.0, 1.0, 3.0]}, None],
+    ids=["double-spacing", "other-spacing", "turned"],
 )
 @pytest.mark.parametrize("direction", list(_DIRECTIONS))
-def test_the_inverse_onto_a_permuted_or_oblique_grid_streams_what_simpleitk_resamples(
-    direction: str, request_grid: dict, interpolation: str
+def test_the_inverse_onto_a_permuted_or_oblique_grid_streams_what_the_whole_volume_holds(
+    tmp_path, direction: str, request_grid: dict | None, interpolation: str
 ) -> None:
     """A prediction brought back onto a sagittal, coronal or oblique case holds, slab by slab, what the
-    whole volume holds, which is what ``sitk.Resample`` holds: the inverse reads the index ITK reads
-    and blends as ITK does, as the forward does. At twice the spacing on ``align: origin`` every
-    other voxel of the case lies EXACTLY half-way between two voxels of the prediction."""
+    whole volume holds. At twice the spacing on ``align: origin`` every other voxel of the case lies
+    EXACTLY half-way between two voxels of the prediction. From a grid of another direction that is
+    what ``sitk.Resample`` holds: the inverse reads the index ITK reads and blends as ITK does, as the
+    forward does."""
     rng = np.random.default_rng(23)
     if interpolation == "nearest":
         volume = rng.integers(0, 250, size=_PERMUTED_SHAPE).astype(np.uint8)[None]
     else:
         volume = (rng.normal(size=_PERMUTED_SHAPE) * 1000).astype(np.float32)[None]
     attribute = geometry(_PERMUTED_ORIGIN, _PERMUTED_SPACING, _DIRECTIONS[direction])
-    stage = Resample(**request_grid, interpolation=interpolation, fill=9.0, inverse=True)
+    request = {"interpolation": interpolation, "fill": 9.0, "inverse": True}
+    if request_grid is None:
+        stage = _turned(Dataset(tmp_path / "Dataset", "mha"), _DIRECTIONS[direction], factor=2.0, **request)
+    else:
+        stage = Resample(**request_grid, **request)
     case = Attribute(attribute)
     held = stage("CASE", torch.from_numpy(volume.copy()), case)
 
@@ -429,16 +463,72 @@ def test_the_inverse_onto_a_permuted_or_oblique_grid_streams_what_simpleitk_resa
 
     differ = int((streamed != whole).sum())
     assert differ == 0, f"{differ} of {whole.numel()} voxels streamed differ from the whole volume"
-    _as_simpleitk(whole[0].numpy(), want)
+    if request_grid is None:
+        _as_simpleitk(whole[0].numpy(), want)
 
 
-def test_a_permuted_cubic_resample_keeps_its_own_walk() -> None:
-    """ITK has no Keys kernel to agree with: on a permuted grid a cubic resample keeps the exact index
+@pytest.mark.parametrize("interpolation", ["nearest", "linear", "cubic"])
+@pytest.mark.parametrize("direction", list(_DIRECTIONS))
+def test_a_shared_direction_is_read_one_axis_at_a_time(direction: str, interpolation: str) -> None:
+    """A target that keeps its source's direction, sagittal, coronal or oblique, is read one axis at a
+    time: the direction cancels out of the map between the two index spaces. Forward and back it picks
+    the voxels the coordinate-by-coordinate walk picks and blends as it does to float rounding, at any
+    slab height."""
+    from konfai.data.sampling import gather, separable_source_index, source_index
+
+    volume = torch.from_numpy((np.random.default_rng(29).normal(size=_PERMUTED_SHAPE) * 1000).astype(np.float32))[None]
+    case = geometry(_PERMUTED_ORIGIN, _PERMUTED_SPACING, _DIRECTIONS[direction])
+    # No voxel of either grid lies half-way between two of the other: a pick there is the last bit's.
+    stage = Resample(spacing=[1.0, 1.0, 3.0], align="origin", interpolation=interpolation, fill=9.0, inverse_fill=9.0)
+    held = stage("CASE", volume.clone(), case)
+    back = stage.inverse("CASE", held.clone(), Attribute(case))
+    source, target = stage._grids_of("CASE")
+
+    assert separable_source_index(target, source, (), torch.device("cpu")) is not None
+    assert stage.slab_height_sensitive("CASE") is False
+    tolerance = 64 * float(np.spacing(np.float32(volume.abs().max())))
+    for got, payload, onto, off in ((held, volume, target, source), (back, held, source, target)):
+        index = source_index(onto, off, (), torch.device("cpu"))
+        walked = gather(payload, index, [0] * off.rank, list(off.size_zyx), interpolation, 9.0)
+        if interpolation == "nearest":
+            assert torch.equal(got, walked)
+        else:
+            torch.testing.assert_close(got, walked, rtol=0.0, atol=tolerance)
+
+
+@pytest.mark.parametrize("interpolation", ["linear", "cubic"])
+@pytest.mark.parametrize("along", [0.0, 0.5], ids=["swept-axis-kept", "swept-axis-halved"])
+@pytest.mark.parametrize("direction", ["axial", "oblique"])
+def test_a_voxel_read_where_it_lies_keeps_its_value_whatever_its_neighbours(
+    tmp_path, direction: str, along: float, interpolation: str
+) -> None:
+    """A target voxel lying on a source voxel takes that voxel, a NaN or an infinity beside it left
+    out, whatever the direction the two grids share. A region, which reads every axis where the whole
+    volume leaves alone the ones the request keeps, then holds what the whole volume holds."""
+    rng = np.random.default_rng(3)
+    volume = (rng.normal(size=_PERMUTED_SHAPE) * 1000).astype(np.float32)[None]
+    spots = rng.choice(volume.size, 600, replace=False)
+    volume[0].flat[spots[:300]] = np.nan
+    volume[0].flat[spots[300:]] = np.inf
+    # A zero origin and unit spacings: every other target voxel lands on a source voxel to the bit.
+    case = geometry([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], {"axial": np.eye(3), **_DIRECTIONS}[direction])
+    dataset = Dataset(tmp_path / "Dataset", "mha")
+    dataset.write("Case", "CASE", volume, case)
+    request = {"spacing": [0.5, 0.5, along], "align": "origin", "interpolation": interpolation}
+
+    whole = Resample(**request)("CASE", torch.from_numpy(volume.copy()), Attribute(case)).numpy()
+
+    np.testing.assert_array_equal(whole[:, :: 2 if along else 1, ::2, ::2], volume)
+    np.testing.assert_array_equal(_streamed(dataset, Resample(**request), rows=1), whole)
+
+
+def test_a_turned_cubic_resample_keeps_its_own_walk(tmp_path) -> None:
+    """ITK has no Keys kernel to agree with: onto a turned grid a cubic resample keeps the exact index
     its own walk reads, and the far face that index puts outside."""
     from konfai.data.sampling import gather, source_index
 
     volume = (np.random.default_rng(9).normal(size=_PERMUTED_SHAPE) * 1000).astype(np.float32)[None]
-    stage = Resample(spacing=[0.385, 0.655, 1.025], align="origin", interpolation="cubic", fill=9.0)
+    stage = _turned(Dataset(tmp_path / "Dataset", "mha"), _PERMUTED, interpolation="cubic", fill=9.0)
     whole = stage("CASE", torch.from_numpy(volume.copy()), geometry(_PERMUTED_ORIGIN, _PERMUTED_SPACING, _PERMUTED))
     source, target = stage._grids_of("CASE")
     walked = gather(
@@ -528,9 +618,10 @@ def test_a_zoom_grid_reads_as_scipys_zoom_to_the_bit_whole_and_by_regions() -> N
     factors = [m / n for m, n in zip(shape, volume.shape, strict=True)][::-1]
     expected = ndimage.zoom(volume.transpose(2, 1, 0), factors, order=1, mode="nearest").transpose(2, 1, 0)
     assert expected.shape == shape
-    whole = zoom_region(volume, [0, 0, 0], list(volume.shape), shape, tuple(slice(0, m) for m in shape))
+    held, extents = torch.from_numpy(volume), list(volume.shape)
+    whole = zoom_region(held, [0, 0, 0], extents, shape, tuple(slice(0, m) for m in shape))
     np.testing.assert_array_equal(whole, expected)
     # A region off a window that starts inside the volume.
-    window, starts = volume[2:, 3:, :], [2, 3, 0]
+    window, starts = held[2:, 3:, :], [2, 3, 0]
     part = (slice(2, 5), slice(7, 14), slice(0, 6))
-    np.testing.assert_array_equal(zoom_region(window, starts, list(volume.shape), shape, part), expected[part])
+    np.testing.assert_array_equal(zoom_region(window, starts, extents, shape, part), expected[part])

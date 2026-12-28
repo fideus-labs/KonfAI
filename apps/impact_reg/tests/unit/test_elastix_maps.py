@@ -16,6 +16,7 @@
 
 """The parameter maps the elastix engine hands to elastix, as elastix reads them."""
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -241,6 +242,39 @@ def test_a_mask_reaches_elastix_binarised(tmp_path: Path, monkeypatch: pytest.Mo
     assert "-threads" not in written["flags"]
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the data limit binds on Linux")
+def test_elastix_is_not_held_to_the_rank_s_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A pair of 400^3 pixels takes elastix 2.2 GB: it stopped under a budget of 560 MiB on a machine with the room.
+    import resource
+
+    from konfai.utils.budget import host_memory_limit
+
+    engine = _engine(tmp_path, monkeypatch, {"Rigid.txt": RIGID})
+    given: list[int] = []
+
+    class Process:
+        stdout = iter(())
+
+        def __init__(self, args, **kwargs) -> None:
+            given.append(resource.getrlimit(resource.RLIMIT_DATA)[0])
+
+        def wait(self) -> int:
+            return 1
+
+    monkeypatch.setattr(elastix_engine.subprocess, "Popen", Process)
+    monkeypatch.setattr(elastix_engine, "loader_env", lambda root: {})
+    engine._elastix_root = tmp_path
+    fixed = sitk.Image([6, 5, 4], sitk.sitkFloat32)
+
+    with host_memory_limit(256 << 20, sitk.ProcessObject.GetGlobalDefaultNumberOfThreads()):
+        held = resource.getrlimit(resource.RLIMIT_DATA)
+        assert held[0] != resource.RLIM_INFINITY
+        with pytest.raises(RuntimeError, match="elastix failed"):
+            engine.register(fixed, sitk.Image(fixed), -1)
+        assert resource.getrlimit(resource.RLIMIT_DATA) == held
+    assert given[0] == resource.RLIM_INFINITY or given[0] > held[0]
+
+
 def test_the_per_layer_rows_hold_one_entry_per_selected_layer() -> None:
     # elastix-IMPACT reads SubsetFeatures, PCA, Distance and LayersWeight once per selected layer, flat across a
     # level's models: written once per model, a two-layer mask aborted elastix on the missing entry.
@@ -416,6 +450,17 @@ def test_a_cuda_out_of_memory_under_a_long_backtrace_still_reaches_konfai(
 
     kept = str(raised.value.__cause__).split("(log: ", 1)[1].split(")", 1)[0]
     assert Path(kept).read_text().count("frame #") == 64
+
+
+def test_a_log_that_cannot_be_kept_leaves_elastix_its_own_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(source: Path, target: Path) -> None:
+        raise OSError(28, "No space left on device")
+
+    (tmp_path / "elastix.log").write_text("std: bad alloc")
+    monkeypatch.setattr(elastix_engine.shutil, "copyfile", full)
+    assert elastix_engine._kept_log(tmp_path) == ""
 
 
 def test_the_field_maps_a_fixed_point_to_the_moving_one_channel_first() -> None:

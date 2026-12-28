@@ -44,14 +44,11 @@ from konfai.utils import kept as kept_module  # noqa: E402
 from konfai.utils.dataset import Attribute, Dataset, memory_file, read_landmarks, write_landmarks  # noqa: E402
 from konfai.utils.errors import CaseReadError, KonfAIError  # noqa: E402
 from konfai.utils.on_demand import OnDemand  # noqa: E402
+from oracle_support import geometry  # noqa: E402
 
 
 def _geometry() -> Attribute:
-    attribute = Attribute()
-    attribute["Origin"] = np.array([3.0, -1.0, 7.0])
-    attribute["Spacing"] = np.array([0.5, 0.5, 2.0])
-    attribute["Direction"] = np.eye(3).flatten()
-    return attribute
+    return geometry((3.0, -1.0, 7.0), (0.5, 0.5, 2.0))
 
 
 def test_prompts_give_the_clicks_in_their_order_and_the_box_its_corners_span() -> None:
@@ -140,8 +137,8 @@ def test_a_stage_s_statistic_of_the_image_a_session_holds_is_read_once(
     monkeypatch.setattr(kept_module, "_KEPT", {})
     dataset, scans = Dataset(tmp_path / "D", "mha"), []
     volume = np.random.default_rng(0).normal(size=(1, 6, 7, 8)).astype(np.float32)
-    quantile = Dataset.read_data_quantile
-    monkeypatch.setattr(Dataset, "read_data_quantile", lambda *args: (scans.append(args[3]), quantile(*args))[1])
+    quantiles = Dataset.read_data_quantiles
+    monkeypatch.setattr(Dataset, "read_data_quantiles", lambda *args: (scans.append(args[3]), quantiles(*args))[1])
 
     def first_slice(case: str, token: str | None) -> torch.Tensor:
         header = _geometry()
@@ -153,9 +150,9 @@ def test_a_stage_s_statistic_of_the_image_a_session_holds_is_read_once(
         return manager.read_region((slice(0, 1), slice(0, 7), slice(0, 8)))
 
     expected = np.clip(volume[:, :1], *np.percentile(volume, (10, 90)))
-    for case, token, read in (("A", "a", 2), ("B", "a", 2), ("C", "c", 4), ("D", None, 6), ("E", None, 8)):
+    for case, token, read in (("A", "a", 1), ("B", "a", 1), ("C", "c", 2), ("D", None, 3), ("E", None, 4)):
         np.testing.assert_allclose(first_slice(case, token).numpy(), expected, rtol=1e-6)
-        assert len(scans) == read
+        assert len(scans) == read  # both percentiles from one scan
 
 
 @pytest.mark.parametrize("held", [False, True], ids=["read by slabs", "held on the device"])
@@ -628,6 +625,18 @@ def test_a_box_answered_again_replaces_the_one_before_and_leaves_the_case_s_geom
     prompted.boxed(torch.ones(1, 2, 3), [slice(1, 2), slice(0, 2), slice(3, 6)], (4, 5, 6), header)
     assert set(header) == {Crop.ANSWERED, "Origin"} and header["Origin"] == "[1. 2. 3.]"
     assert header.get_np_array(Crop.ANSWERED).tolist() == [1, 2, 0, 3, 3, 0]
+
+
+def test_the_checkpoints_of_an_ensemble_answer_with_one_box_or_are_refused() -> None:
+    header, at = Attribute(), [slice(1, 3), slice(0, 2), slice(3, 6)]
+    prompted.boxed(torch.ones(2, 2, 3), at, (4, 5, 6), header)
+    member = kept_module.MEMBER.set(1)
+    try:
+        prompted.boxed(torch.ones(2, 2, 3), at, (4, 5, 6), header)
+        with pytest.raises(KonfAIError, match="different places"):  # of one shape: they would combine in silence
+            prompted.boxed(torch.ones(2, 2, 3), [slice(0, 2), *at[1:]], (4, 5, 6), header)
+    finally:
+        kept_module.MEMBER.reset(member)
 
 
 def test_cases_holding_different_numbers_of_points_are_never_batched_together() -> None:

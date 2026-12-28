@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 from ..config import ScoutConfig
-from .base import ImageContent, Provider, ProviderError, ToolCall, ToolResult, ToolSpec, Turn, Usage, is_loopback
+from .base import ImageContent, Provider, ProviderError, ToolCall, ToolResult, ToolSpec, Turn, Usage, sends_away
 
 __all__ = [
     "ImageContent",
@@ -72,9 +72,7 @@ def is_remote(config: ScoutConfig) -> bool:
     Claude Code and Codex are remote whatever the flag says, since it names no server."""
     if config.provider in ("mock", "scout"):
         return False
-    if config.provider in ("openai", "anthropic") and config.base_url:
-        return not (config.local_provider or is_loopback(config.base_url))
-    return True
+    return config.provider not in ("openai", "anthropic") or sends_away(config.base_url, config.local_provider)
 
 
 def check_privacy(config: ScoutConfig) -> None:

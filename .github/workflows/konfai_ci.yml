@@ -6,7 +6,7 @@ name: konfai_ci
 on:
   push:
     branches: [main]
-    paths:
+    paths: &paths
       - ".github/workflows/konfai_ci.yml"
       - ".github/ci-constraints.txt"
       - "konfai/**"
@@ -20,19 +20,7 @@ on:
       - "pyproject.toml"
       - "README.md"
   pull_request:
-    paths:
-      - ".github/workflows/konfai_ci.yml"
-      - ".github/ci-constraints.txt"
-      - "konfai/**"
-      - "konfai-apps/**"
-      - "tests/**"
-      - "docs/**"
-      - "examples/**"
-      - "benchmarks/**"
-      - ".github/scripts/**"
-      - "CHANGELOG.md"
-      - "pyproject.toml"
-      - "README.md"
+    paths: *paths
   schedule:
     - cron: "17 3 * * 1" # the full OS x Python matrix, weekly
   workflow_dispatch:

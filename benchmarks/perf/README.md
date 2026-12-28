@@ -56,7 +56,7 @@ reuses it.
 | What do TRANSFORM's other routes cost: a fold, copies, the whole-volume fallback? | `bench_transform_routes.py` | the `[KonfAI] done` and `sweep` clocks, tree RSS | wall per route on the Transform example's cohort; valid only when the done line reports the route and the outputs exist |
 | Does a resample through a displacement field hold what it was given? | `bench_transform_field.py` | the `[KonfAI] held` line, SimpleITK voxel identity | one case warped through a smooth field per budget (256M, 512M, 1G): what the run held above the process floor against the budget, and 0 difference from SimpleITK's whole-volume resample; the plan prices a field as no displacement, so this is the route the plan does not see |
 | What does one stage cost on a whole region, and does it still hold what it held? | `bench_stages.py` | a fresh process per stage pinned to one thread, the kernel's resident high-water mark reset before the call | per stage and stored dtype (`Normalize`, `Standardize`, `UnNormalize`, `Clip`, `Resample` linear, cubic and oblique, the coordinate walk): ms per call, float32 volumes held over the tensor handed in (a fact: within the bound written beside the scenario), voxels differing from the formula written plainly (a fact: 0) |
-| What does a region read cost through `Dataset`, per layout an HDF5 store comes in? | `bench_reads.py` | wall of shuffled one-row reads and of one pass in whole chunks, each layout against the contiguous one | one volume stored contiguous, chunked unfiltered (small and large chunks), gzip and byte shuffle: ms per layout and h5py's own bytes on every read (a fact); raw `mha`, `nii` and `nrrd` whole reads versus one full window; NRRD versus MetaImage region reads; one-channel versus four-channel whole writes. Voxels must match. Times and their ratios are measurements, checked against the same machine's baseline rather than fixed ratios on shared CI runners. |
+| What does a region read cost through `Dataset`, per layout an HDF5 store comes in? | `bench_reads.py` | wall of shuffled one-row reads and of one pass in whole chunks, each layout against the contiguous one | one volume stored contiguous, chunked unfiltered (small and large chunks), gzip and byte shuffle: ms per layout and h5py's own bytes on every read (a fact); raw `mha`, `nii` and `nrrd` whole reads versus one full window; NRRD versus MetaImage region reads; one-channel versus four-channel whole writes. Voxels must match. Times and their ratios are measurements, not fixed ratios for shared CI runners. |
 | What does a training epoch cost when its patches are read from the store instead of held in RAM, per backend? | `bench_train_stream.py` | the trainer's `[KonfAI] epoch` clock (`wait(data)` against the rest), tree RSS | a fresh `konfai TRAIN` of the Segmentation example on synthetic cases per backend (`mha`, `mha-gz`, `h5`, `omezarr`) and regime (`loaded` at a 64G budget, `streamed` at 128M); a run that chose the other regime is rejected |
 | Does a case reduction hold what its plan prices? | `bench_reductions.py` | the CUDA caching allocator's peak | per operator, dtype and member count, the fold's peak against the members, buffers and output the plan charges; a fact per fold that the peak stays within the price |
 | How long is the test suite, and what does the thread pin do? | `bench_tests.py` | `pytest` wall and CPU-seconds, `OMP_NUM_THREADS` 1 vs unset | test-fast pinned/unpinned, CPU-s, failures |
@@ -87,48 +87,49 @@ reuses it.
 ## Running
 
 ```bash
-# the facts of a run, on any machine (no baseline needed)
+# the facts of a run, on any machine
 pixi run --environment dev python benchmarks/perf/facts.py results/<host>/<run>.json
 # one bench, on a quiet machine (the gate refuses otherwise)
 pixi run --environment dev python benchmarks/perf/bench_train_step.py
 # the series (run_all.BENCHES), sequentially, into results/<host>/<stamp>-<sha>.json + .md;
 # bench_apps.py, bench_train_stream.py and bench_exaspim_budget.sh are run on their own
 pixi run --environment dev python benchmarks/perf/run_all.py            # add --quick for a smoke pass
-# compare a run to a baseline (exit 1 on a regression beyond the thresholds)
-pixi run --environment dev python benchmarks/perf/compare.py results/<host>/<baseline>.json results/<host>/<run>.json
-# the release gate: the series, then the comparison to baselines/<host>.json (exit 1 on a regression)
-pixi run perf-check
-# once a release is out, or when a bench joins the series or changes its metrics: this run becomes the
-# baseline of its machine class (KONFAI_PERF_MACHINE, else the host name), kept on that machine and out of
-# git: a baseline says only what one machine measured. KONFAI_PERF_BASELINES moves it to a directory outside
-# the checkout, which git then never sees
-# (a quiet machine and a clean tree; a baseline missing a bench makes every comparison invalid)
-BASELINES="${KONFAI_PERF_BASELINES:-benchmarks/perf/baselines}" MACHINE="${KONFAI_PERF_MACHINE:-$(hostname)}"
-mkdir -p "$BASELINES"
-cp benchmarks/perf/results/<host>/<stamp>-<sha>-all.json "$BASELINES/$MACHINE.json"
-cp benchmarks/perf/results/<host>/<stamp>-<sha>-all.md "$BASELINES/$MACHINE.md"
 ```
 
-The comparison exits **0** only for a complete comparable series, **1** for a measured regression,
-and **2** for invalid evidence: missing/failed scenarios or metrics, non-finite values, mismatched
-machine settings, gate warnings, or a quick run. Unit tokens also cover scenario-qualified names
-such as `wall_s_whole`, `peak_rss_gib_whole` and `konfai_wall_s_b1`. A failed scenario makes
-`run_all.py` exit nonzero after writing its diagnostic series; it cannot certify a release by
-leaving the failed scenario out. Run `run_all.py --quick` directly when only checking the scripts.
+## Did this version slow down?
+
+```bash
+pixi run perf-check --against v1.9.1                   # this checkout against a release, about 15 minutes
+pixi run perf-check --against v1.9.1 --only training   # one of its runs
+pixi run perf-check --against old/bin --new new/bin    # any programs with the same command line
+```
+
+`perf-check` runs six public apps, one per path of the code, by the old version and the new one in turn (old, new, new,
+old, old, new) on the same machine, and compares every stage the `[KonfAI]` clocks name, the wall and the peak memory. A
+stage is slower when its median is more than 10 % higher **and** every new take is above every old one, twice: a
+stage that looks slower is taken again. Anything else is noise. The table names what changed; every take is in the
+JSON.
+
+- It exits **0** when nothing is slower, **1** when a stage is, **2** when it cannot tell: a machine that is not quiet
+  (checked before the first run and after each series), a run that failed. `--force` times anyway and
+  exits 2.
+- A side is a git revision, a checkout, or a folder of programs named `konfai`, `konfai-apps` and `impact-reg-konfai`
+  (links will do) that take the same command line and print the same clocks. A run whose program a folder lacks
+  is not compared, and the table says so.
+- A revision and a checkout run in the current environment, which must hold what the registrations need
+  (`itk-impact`, `itk-elastix`). `HF_HUB_CACHE` chooses the apps both sides read.
 
 Every bench accepts `--force` (time on a busy machine, warnings recorded), `--repeats N` (`--steps`
-for the training step, `--seconds` for the reads), `--quick` (smaller inputs, one repeat: a smoke
-test of the bench itself, never a number to publish) and `--out DIR`. Results and baselines are
-git-ignored: a baseline stays on the machine that took it, with its fingerprint.
+for the training step, `--seconds` for the reads) and `--quick` (smaller inputs, one repeat: a smoke
+test of the bench itself, never a number to publish). Results are git-ignored.
 
 ## Reading a result
 
-A result is `{"bench", "fingerprint", "result"}`. Compare two results only when their fingerprints
-agree on the commit's dirty flag, the GPU, the power profile and the thread pin, and neither carries
-gate warnings: that is what `compare.py` checks. A series (`run_all.py`) checks the load once, before
+A result is `{"bench", "fingerprint", "result"}`. Two results compare only when they come from one machine and one
+session: the driver, the power profile and the load move a time more than most changes do. A series (`run_all.py`) checks the load once, before
 its first bench: the load average a later bench records includes the series' own work, so it is kept
 in the fingerprint and not compared. A `--force` result carries `"gate_warnings"`: it is a
-diagnostic, not a baseline.
+diagnostic.
 
 ## Facts and times
 
@@ -136,33 +137,13 @@ A bench states two kinds of results. Its **facts** carry their expected value: t
 wrote the voxels of the whole-volume route (`differing_voxels_whole_vs_stream == 0`), the transform
 equals the plain loop to float32 rounding (`max_abs_diff_konfai_vs_naive <= 1e-6`), the sweep's held peak stayed
 within its budget, a stage held no more volumes than its bound and returned the voxels of its plain
-formula, every storage layout returned the reference voxels, no test failed. `facts.py RUN.json` checks them on any machine and needs no
-baseline. Its **times and memory** compare to `baselines/<machine>.json` through `compare.py`,
-within one machine class (`harness.machine_class`: `KONFAI_PERF_MACHINE`, else the host name) and
-only when the fingerprints agree. `perf-check` runs the facts first, then the comparison.
+formula, every storage layout returned the reference voxels, no test failed. `facts.py RUN.json` checks them on any machine. Its
+**times and memory** say what one machine measured; whether a version is slower than another is `perf-check`'s question.
 
-A bench puts in `metrics`, which is what `compare.py` reads, only what two runs of one commit
-reproduce within the tolerances: a wall, a step, an epoch, a peak under a budget that binds. What its
-instrument does not resolve stays in the result where it was read, reported and not compared:
-
-- the phases of an epoch and of a prediction loop, which the `[KonfAI]` clocks print to a tenth of a
-  second when most are under one (`epoch_lines`, `phases`), and the startup clock, which prints only
-  past one second (`startup`);
-- the copy, the loss and the optimizer of a training step, each under a millisecond (`medians_ms`);
-- a TRANSFORM peak under a budget larger than the case, which is how many regions were in flight
-  together (`by_budget`; the budget fact bounds it);
-- the plain loop TRANSFORM is measured against, and the profile's cumulative time (`naive`, `cprofile`);
-- the unpinned test run, whose workers oversubscribe every core (`unpinned`).
-
-In CI:
-
-- `perf_pr_gate`: on every pull request touching `konfai/` or the benches, the CPU lanes
-  (`startup`, `transform`, `stages`, `reads`, `predict --synthetic`: random 256^3 cases and a seeded random model
-  through the Python API, so the two routes' identity is checked at scale with nothing to
-  download) run on a GitHub runner and `facts.py` gates them; the times are in the sticky comment,
-  reported only.
-- `perf_nightly`: the whole series with the GPU on the self-hosted runner that holds its own
-  baseline, facts then times; a regression opens an issue, a busy machine fails the job without one.
+In CI, `perf_pr_gate` runs the CPU lanes on a GitHub runner for every pull request touching `konfai/` or the benches
+(`startup`, `transform`, `stages`, `reads`, `predict --synthetic`: random 256^3 cases and a seeded random model through
+the Python API, so the two routes' identity is checked at scale with nothing to download). `facts.py` gates them; the
+times are in the sticky comment, reported only.
 
 ## The numbers this folder was built to pin (audit of 2026-09-06, quiet machine, performance profile)
 

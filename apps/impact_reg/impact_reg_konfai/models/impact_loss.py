@@ -27,7 +27,7 @@ The three engines (elastix, ConvexAdam, FireANTs) read these with the same names
   the loss, the warp differentiated through it);
 - ``models`` applies to every level, and ``levels`` replaces it level by level.
 
-A setting an engine cannot honour is refused with a message rather than ignored.
+A setting an engine cannot honor is refused with a message rather than ignored.
 
 NOTE: do NOT add ``from __future__ import annotations``: KonfAI's config engine reads runtime annotations.
 """

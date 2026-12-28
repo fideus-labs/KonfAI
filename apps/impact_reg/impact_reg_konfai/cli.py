@@ -35,8 +35,17 @@ import subprocess
 import sys
 from pathlib import Path
 
-# argparse only: --help and --version stay free of torch and KonfAI.
-from konfai_apps.options import add_device, add_run_options, add_tmp_dir, at_least, local_path
+# argparse and what KonfAI imports without torch: --help and --version stay free of it.
+from konfai.utils import _command_imports, _refuse_underscored_options
+from konfai_apps.options import (
+    add_device,
+    add_remote_arguments,
+    add_run_options,
+    add_tmp_dir,
+    at_least,
+    installed_version,
+    local_path,
+)
 
 from impact_reg_konfai import PRESETS_REPO, ROUTES
 
@@ -65,16 +74,21 @@ def _stop_on_sigterm() -> None:
 
 def _version() -> str:
     """What ``--version`` prints: this package, the KonfAI stack it runs on, and where its presets come from."""
-    from importlib.metadata import PackageNotFoundError, version
+    own, *stack = (
+        f"{name} {installed_version(name, 'not installed')}"
+        for name in ("impact-reg-konfai", "konfai", "konfai-apps", "torch")
+    )
+    return f"{own} ({', '.join(stack)}); presets: {PRESETS_REPO}"
 
-    def of(name: str) -> str:
-        try:
-            return version(name)
-        except PackageNotFoundError:
-            return "not installed"
 
-    stack = ", ".join(f"{name} {of(name)}" for name in ("konfai", "konfai-apps", "torch"))
-    return f"impact-reg-konfai {of('impact-reg-konfai')} ({stack}); presets: {PRESETS_REPO}"
+def _add_output(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "-o",
+        "--output",
+        type=local_path,
+        default=Path("./Output").resolve(),
+        help="Output directory (default: ./Output).",
+    )
 
 
 def main() -> None:
@@ -89,7 +103,8 @@ on Hugging Face), ensemble several, evaluate a transform, and measure the spread
   impact-reg-konfai register FireANTs#syn -f fixed.nii.gz -m moving.nii.gz -o Output --gpu 0
 
 The presets come from {PRESETS_REPO}. KONFAI_IMPACTREG_REPO points elsewhere: a directory
-of preset folders, or <repo>@<revision>. IMPACT_REG_DEBUG=1 prints the traceback of a failure.""",
+of preset folders, or <repo>@<revision>. A preset named as konfai-apps names an app,
+<repo>[@<revision>]:<App>[#<preset>], is read from its own repository. IMPACT_REG_DEBUG=1 prints the traceback of a failure.""",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=_version())
@@ -117,7 +132,8 @@ of preset folders, or <repo>@<revision>. IMPACT_REG_DEBUG=1 prints the traceback
 are ensembled, their displacement fields averaged. Each case, P000, P001, ... in input order, gets:
 
   <output>/<case>/Transform.h5            the transform in the form the preset found: an affine for linear maps,
-                                          elastix's rigid then B-spline as such, else a field on the fixed grid
+                                          a rigid then a B-spline as such (elastix, FireANTs' B-spline), else a
+                                          field on the fixed grid
   <output>/<case>/Moved.<moving's ext>    the moving image resampled through it (not with --fields-only)
   <output>/<case>/InferenceStack.mha      every preset's field, the ensemble's stack, with --uncertainty
                                           (InferenceStack.ome.zarr beside a Transform.ome.zarr)
@@ -159,13 +175,7 @@ convention): resampling the moving image through it gives Moved.""",
         help="Optional fixed mask(s) restricting the metric region (whole-image mask auto-filled if omitted).",
     )
     reg.add_argument("--moving-mask", type=local_path, nargs="+", default=[], help="Optional moving mask(s).")
-    reg.add_argument(
-        "-o",
-        "--output",
-        type=local_path,
-        default=Path("./Output").resolve(),
-        help="Output directory (default: ./Output).",
-    )
+    _add_output(reg)
     reg.add_argument(
         "--tta",
         type=at_least(0),
@@ -193,13 +203,11 @@ convention): resampling the moving image through it gives Moved.""",
     )
     reg.add_argument(
         "--out-of-core",
-        "--out_of_core",
         dest="out_of_core",
         choices=ROUTES,
         default="auto",
         help="How a pair registers. auto (default): whole where it fits the device, sampled where it does not (a "
-        "preset of another engine than elastix, ConvexAdam and FireANTs: tiled where it declares a tile pass, else "
-        "whole on a pair KonfAI resamples to fit). "
+        "preset of another engine than elastix, ConvexAdam and FireANTs: whole on a pair KonfAI resamples to fit). "
         "whole: in one piece on its native grid, refused if it does not fit. tiled: the preset on the pair resampled "
         "to fit, then its deformable stage on native tiles (presets that declare a tile pass). sampled: the preset "
         "in one pass on the native pair, never resampled and never held whole in host memory: the images are read "
@@ -208,7 +216,6 @@ convention): resampling the moving image through it gives Moved.""",
     )
     reg.add_argument(
         "--region-size",
-        "--region_size",
         dest="region_size",
         type=at_least(8),
         default=64,
@@ -227,25 +234,22 @@ convention): resampling the moving image through it gives Moved.""",
     )
     reg.add_argument(
         "--fields-only",
-        "--fields_only",
         dest="fields_only",
         action="store_true",
         help="Write the transforms only: skip the moved image, which is derived from them. For a "
         "caller that composes the transform itself and would delete it.",
     )
+    reg.add_argument(
+        "--fill",
+        type=float,
+        default=0.0,
+        help="Value of the moved image where the transform leaves the moving image, e.g. -1000 for a CT (default 0).",
+    )
     add_run_options(reg)
     add_device(reg)
     add_tmp_dir(reg, tmp_dir_help)
-    reg.add_argument(
-        "--host",
-        default=None,
-        help="Run each preset on this konfai-apps server; the ensemble and the moved image are computed here.",
-    )
-    reg.add_argument("--port", type=int, default=8000, help="The server's port.")
-    reg.add_argument(
-        "--token",
-        default=os.environ.get("KONFAI_API_TOKEN"),
-        help="The server's bearer token (or the KONFAI_API_TOKEN environment variable).",
+    add_remote_arguments(
+        reg, "Run each preset on this konfai-apps server; the ensemble and the moved image are computed here."
     )
 
     # eval -------------------------------------------------------------------
@@ -286,28 +290,17 @@ displacement lengths (mean, 95th percentile, max); given alone, it gets those on
         "ITK transform file (.h5, .tfm, .itk.txt: linear, B-spline or displacement field, as 'register' writes) or "
         "a displacement field image. A composite of a linear transform and a field is not read.",
     )
-    ev.add_argument(
-        "--gt-fixed-seg", type=local_path, nargs="+", default=[], help="Fixed segmentation(s) [seg modality]."
-    )
-    ev.add_argument(
-        "--gt-moving-seg", type=local_path, nargs="+", default=[], help="Moving segmentation(s) [seg modality]."
-    )
-    ev.add_argument(
-        "--gt-fixed-fid", type=local_path, nargs="+", default=[], help="Fixed landmark file(s) [fid modality]."
-    )
-    ev.add_argument(
-        "--gt-moving-fid", type=local_path, nargs="+", default=[], help="Moving landmark file(s) [fid modality]."
-    )
+    for flag, what in (
+        ("--gt-fixed-seg", "Fixed segmentation(s) [seg modality]."),
+        ("--gt-moving-seg", "Moving segmentation(s) [seg modality]."),
+        ("--gt-fixed-fid", "Fixed landmark file(s) [fid modality]."),
+        ("--gt-moving-fid", "Moving landmark file(s) [fid modality]."),
+    ):
+        ev.add_argument(flag, type=local_path, nargs="+", default=[], help=what)
     ev.add_argument(
         "--mask", type=local_path, nargs="+", default=None, help="Optional evaluation mask(s) [image modality]."
     )
-    ev.add_argument(
-        "-o",
-        "--output",
-        type=local_path,
-        default=Path("./Output").resolve(),
-        help="Output directory (default: ./Output).",
-    )
+    _add_output(ev)
     add_device(ev)
     add_tmp_dir(ev, tmp_dir_help)
 
@@ -345,13 +338,7 @@ Each option takes one entry per case or one for every case. The measures go to
         ("--gt-moving-seg", "the moving segmentation, pulled through every member"),
     ):
         unc.add_argument(flag, dest=flag[2:].replace("-", "_"), type=local_path, nargs="+", default=[], help=what)
-    unc.add_argument(
-        "-o",
-        "--output",
-        type=local_path,
-        default=Path("./Output").resolve(),
-        help="Output directory (default: ./Output).",
-    )
+    _add_output(unc)
     add_device(unc, download=False)
     add_tmp_dir(unc, tmp_dir_help)
 
@@ -383,15 +370,17 @@ inverse is computed for the other direction.""",
     )
     app_.add_argument("--labels", action="store_true", help="The images are label maps: nearest-neighbour.")
     app_.add_argument(
-        "-o",
-        "--output",
-        type=local_path,
-        default=Path("./Output").resolve(),
-        help="Output directory (default: ./Output).",
+        "--fill",
+        type=float,
+        default=0.0,
+        help="Value of a warped image where the transform leaves it, e.g. -1000 for a CT (default 0). A label map "
+        "holds 0 there.",
     )
+    _add_output(app_)
     add_device(app_, download=False)
     add_tmp_dir(app_, tmp_dir_help)
 
+    _refuse_underscored_options(parser)
     args = parser.parse_args()
     if args.command == "register":
         args.presets += args.preset_options
@@ -425,7 +414,8 @@ inverse is computed for the other direction.""",
 
 def _dispatch(args: argparse.Namespace, ev: argparse.ArgumentParser) -> None:
     # Imported once the command line is parsed: it brings torch and KonfAI, seconds that --help and --version skip.
-    from impact_reg_konfai import impact_reg
+    with _command_imports():
+        from impact_reg_konfai import impact_reg
 
     if args.command in ("list", "show"):
         from konfai_apps.cli import describe_app, list_apps, print_app, print_apps
@@ -433,18 +423,18 @@ def _dispatch(args: argparse.Namespace, ev: argparse.ArgumentParser) -> None:
         if args.command == "list":
             print_apps("impact-reg-konfai", list_apps(impact_reg.IMPACT_REG_KONFAI_REPO, "registration"))
         else:
-            print_app(args.name, describe_app(impact_reg.IMPACT_REG_KONFAI_REPO, args.name))
+            print_app(args.name, describe_app(*impact_reg._located(args.name)))
         return
-    from konfai import RemoteServer
+    from konfai_apps.cli import remote_server
 
-    host = getattr(args, "host", None)
+    server = remote_server(vars(args)) if args.command == "register" else None
     app = impact_reg.ImpactRegKonfAIApp(
         download=getattr(args, "download", False),
         force_update=getattr(args, "force_update", False),
-        remote_server=RemoteServer(host, args.port, args.token) if host else None,
+        remote_server=server,
     )
     if args.command == "register":
-        if not args.gpu and args.cpu is None and not args.quiet and not host:
+        if not args.gpu and args.cpu is None and not args.quiet and server is None:
             import torch
 
             if torch.cuda.is_available():
@@ -453,7 +443,6 @@ def _dispatch(args: argparse.Namespace, ev: argparse.ArgumentParser) -> None:
                     "the GPU, or --cpu N to stay on the CPU without this note.",
                     flush=True,
                 )
-        gpu = [] if args.cpu is not None else args.gpu
         app.register(
             args.presets,
             args.fixed_images,
@@ -461,7 +450,7 @@ def _dispatch(args: argparse.Namespace, ev: argparse.ArgumentParser) -> None:
             fixed_masks=args.fixed_mask,
             moving_masks=args.moving_mask,
             output=args.output,
-            gpu=gpu,
+            gpu=args.gpu,
             cpu=args.cpu,
             quiet=args.quiet,
             tta=args.tta,
@@ -476,6 +465,7 @@ def _dispatch(args: argparse.Namespace, ev: argparse.ArgumentParser) -> None:
             out_of_core=args.out_of_core,
             region_size=args.region_size,
             samples=args.samples,
+            fill=args.fill,
         )
 
     elif args.command == "eval":
@@ -489,7 +479,6 @@ def _dispatch(args: argparse.Namespace, ev: argparse.ArgumentParser) -> None:
                 "provide at least one modality: image (-f/-m), seg (--gt-fixed-seg/--gt-moving-seg), "
                 "or fid (--gt-fixed-fid/--gt-moving-fid); or --transform alone, for its measures without reference."
             )
-        gpu = [] if args.cpu is not None else args.gpu
         app.evaluate(
             fixed_images=args.fixed_images,
             moving_images=args.moving_images,
@@ -500,7 +489,7 @@ def _dispatch(args: argparse.Namespace, ev: argparse.ArgumentParser) -> None:
             gt_moving_fid=args.gt_moving_fid,
             mask=args.mask,
             output=args.output,
-            gpu=gpu,
+            gpu=args.gpu,
             cpu=args.cpu,
             quiet=args.quiet,
             tmp_dir=args.tmp_dir,
@@ -517,19 +506,19 @@ def _dispatch(args: argparse.Namespace, ev: argparse.ArgumentParser) -> None:
             cpu=args.cpu,
             quiet=args.quiet,
             tmp_dir=args.tmp_dir,
+            fill=args.fill,
         ):
             if not args.quiet:
                 print(f"[ImpactReg] {path}")
 
     elif args.command == "uncertainty":
-        gpu = [] if args.cpu is not None else args.gpu
         app.uncertainty(
             stacks=args.stacks,
             gt_fixed_fid=args.gt_fixed_fid,
             gt_moving_fid=args.gt_moving_fid,
             gt_moving_seg=args.gt_moving_seg,
             output=args.output,
-            gpu=gpu,
+            gpu=args.gpu,
             cpu=args.cpu,
             quiet=args.quiet,
             tmp_dir=args.tmp_dir,

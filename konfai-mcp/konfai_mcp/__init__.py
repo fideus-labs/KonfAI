@@ -115,10 +115,6 @@ def _apply_cli_environment(args: argparse.Namespace) -> None:
         "KONFAI_MCP_SESSION": args.session,
         "KONFAI_MCP_WORKSPACES_ROOT": args.workspace_root,
         "KONFAI_MCP_LOG_TAIL_LINES": args.log_tail_lines,
-        "KONFAI_MCP_HOST": args.host,
-        "KONFAI_MCP_PORT": args.port,
-        "KONFAI_MCP_PATH": args.path,
-        "KONFAI_MCP_LOG_LEVEL": args.log_level,
         "KONFAI_MCP_BEARER_TOKEN": args.bearer_token,
         # Only propagate truthy flags: a plain `False` means "not requested", and clobbering the
         # variable with "False" would surprise anyone who exported it before launching.

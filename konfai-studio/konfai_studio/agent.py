@@ -23,21 +23,31 @@ from typing import Any, cast
 
 from fastmcp import Client
 
+from .paths import _workspace_root
 from .workflow import MAX_MOVES
 
 
-def _resolve_mcp_command(command: str) -> str:
-    """Resolve the ``konfai-mcp`` console script to an absolute path.
+def _mcp_command() -> str:
+    """The absolute path of the ``konfai-mcp`` console script.
 
     Studio may be started by its bare binary, which does not put the env's ``bin`` dir on ``PATH``;
     the SDK/transport then fails to spawn ``konfai-mcp`` by name. The script sits beside this
     interpreter, so prefer that, then ``PATH``, then the bare name: the agent finds its tools
     regardless of how Studio was launched.
     """
-    if os.path.isabs(command) or command != "konfai-mcp":
-        return command
-    beside = Path(sys.executable).with_name(command)
-    return str(beside) if beside.exists() else (shutil.which(command) or command)
+    beside = Path(sys.executable).with_name("konfai-mcp")
+    return str(beside) if beside.exists() else (shutil.which("konfai-mcp") or "konfai-mcp")
+
+
+def _brain_name(brain: str | None) -> str:
+    """The brain to use: the one given, else ``KONFAI_STUDIO_LLM``, else the Claude Code subscription."""
+    name = (brain or os.environ.get("KONFAI_STUDIO_LLM") or "claude-code").lower()
+    if name not in ("claude-code", "anthropic", "openai"):
+        raise RuntimeError(
+            f"Unknown brain '{name}': KONFAI_STUDIO_LLM is 'claude-code', 'anthropic', or 'openai' for a local or "
+            "other OpenAI-compatible endpoint."
+        )
+    return name
 
 
 def _require_claude_code() -> None:
@@ -57,7 +67,7 @@ def _require_claude_code() -> None:
         raise RuntimeError(f"The Claude Code brain needs the 'claude' CLI on PATH: install Claude Code, {switch}.")
 
 
-DEFAULT_MODEL = os.environ.get("KONFAI_STUDIO_MODEL", "claude-opus-5-5")
+DEFAULT_MODEL = "claude-opus-5-5"  # of the Anthropic API brain
 MAX_TOKENS = int(os.environ.get("KONFAI_STUDIO_MAX_TOKENS", "16000"))
 MAX_TURNS = int(os.environ.get("KONFAI_STUDIO_MAX_TURNS", "30"))
 
@@ -140,9 +150,11 @@ SYSTEM_PROMPT = (
 # A tool executor: given (name, arguments) run the MCP tool, return (ok, text_preview).
 ToolFn = Callable[[str, dict[str, Any]], Awaitable[tuple[bool, str]]]
 
-# Absolute NIfTI / MHA volume paths NAMED by the assistant -> auto-load in NiiVue. A server on Windows
-# names them from a drive.
-_VOLUME_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"'`|,)\]]+\.(?:nii\.gz|nii|mha|mhd|nrrd))")
+# The volume formats the viewer reads. A longer extension comes before the one it ends with.
+VOLUME_EXTENSIONS = (".nii.gz", ".nii", ".mha", ".mhd", ".nrrd")
+
+# Absolute volume paths NAMED by the assistant -> auto-load in NiiVue. A server on Windows names them from a drive.
+_VOLUME_RE = re.compile(r"((?:[A-Za-z]:[\\/]|/)[^\s\"'`|,)\]]+(?:" + "|".join(map(re.escape, VOLUME_EXTENSIONS)) + "))")
 
 
 def _strings_in(value: Any) -> Iterator[str]:
@@ -177,17 +189,7 @@ def _next_actions(text: str) -> list[str]:
     except (TypeError, ValueError):
         return []
     actions = payload.get("next_actions") if isinstance(payload, dict) else None
-    if not isinstance(actions, list):
-        return []
-    names: list[str] = []
-    for action in actions:
-        if isinstance(action, str):
-            names.append(action)
-        elif isinstance(action, dict):
-            name = action.get("tool") or action.get("action") or action.get("name")
-            if isinstance(name, str):
-                names.append(name)
-    return names[:6]
+    return [name for name in actions if isinstance(name, str)][:6] if isinstance(actions, list) else []
 
 
 # The UI only needs a short preview of a tool result; the full text is parsed here first.
@@ -318,20 +320,17 @@ def _mcp_tools_to_anthropic(mcp_tools: list[Any]) -> list[dict[str, Any]]:
 
 
 def _mcp_tools_to_openai(mcp_tools: list[Any]) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for t in mcp_tools:
-        schema = t.inputSchema or {"type": "object", "properties": {}}
-        out.append(
-            {
-                "type": "function",
-                "function": {
-                    "name": t.name,
-                    "description": (t.description or "")[:1024],
-                    "parameters": schema,
-                },
-            }
-        )
-    return out
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": tool["name"],
+                "description": tool["description"],
+                "parameters": tool["input_schema"],
+            },
+        }
+        for tool in _mcp_tools_to_anthropic(mcp_tools)
+    ]
 
 
 # A tool result headed for a model is capped: one oversized payload would crowd out the conversation.
@@ -415,6 +414,12 @@ class AnthropicBackend:
                 blocks.append(block.model_dump())
                 if block.type == "tool_use":
                     tool_uses.append(block)
+            if tool_uses and final.stop_reason != "tool_use":
+                # The API refuses every later turn of a conversation that holds a call without its result.
+                if said := [block for block in blocks if block["type"] == "text"]:
+                    self._history.append({"role": "assistant", "content": said})
+                yield {"type": "error", "message": f"the answer stopped before its tool call ({final.stop_reason})"}
+                return
             self._history.append({"role": "assistant", "content": blocks})
 
             if final.stop_reason != "tool_use":
@@ -489,6 +494,15 @@ class OpenAIBackend:
                 return
 
             ordered = [calls[i] for i in sorted(calls)]
+            inputs: list[dict[str, Any] | None] = []
+            for c in ordered:
+                try:
+                    args = json.loads(c["args"] or "{}") or {}
+                except ValueError:
+                    args = None
+                inputs.append(args if isinstance(args, dict) else None)
+                if inputs[-1] is None:  # kept as written, the server would refuse every later turn
+                    c["args"] = "{}"
             self._history.append(
                 {
                     "role": "assistant",
@@ -503,13 +517,11 @@ class OpenAIBackend:
                     ],
                 }
             )
-            for i, c in enumerate(ordered):
-                try:
-                    args = json.loads(c["args"] or "{}")
-                except json.JSONDecodeError:
-                    args = {}
-                yield {"type": "tool_call", "name": c["name"], "input": args}
-                ok, preview = await self._call(c["name"], args)
+            for i, (c, args) in enumerate(zip(ordered, inputs, strict=True)):
+                yield {"type": "tool_call", "name": c["name"], "input": args or {}}
+                ok, preview = False, "the arguments are not a JSON object: make the call again"
+                if args is not None:
+                    ok, preview = await self._call(c["name"], args)
                 yield {"type": "tool_result", "name": c["name"], "ok": ok, "preview": preview}
                 self._history.append({"role": "tool", "tool_call_id": c["id"] or f"call_{i}", "content": preview})
         yield {"type": "error", "message": f"stopped after {MAX_TURNS} turns"}
@@ -537,8 +549,6 @@ class StudioAgent:
     def __init__(
         self,
         session: str = "default",
-        mcp_command: str = "konfai-mcp",
-        mcp_args: list[str] | None = None,
         brain: str | None = None,
         model: str | None = None,
         history_file: Path | None = None,
@@ -547,8 +557,7 @@ class StudioAgent:
         from fastmcp.client.transports import StdioTransport
 
         env = {**os.environ, "KONFAI_MCP_TRANSPORT": "stdio", "KONFAI_MCP_SESSION": session}
-        command = _resolve_mcp_command(mcp_command)
-        self._client = Client(StdioTransport(command, mcp_args or [], env=env, keep_alive=True))
+        self._client = Client(StdioTransport(_mcp_command(), [], env=env, keep_alive=True))
         self._brain = brain
         self._model = model
         self._effort = effort
@@ -566,9 +575,8 @@ class StudioAgent:
     async def __aenter__(self) -> StudioAgent:
         await self._client.__aenter__()
         mcp_tools = await self._client.list_tools()
-        backend = (self._brain or os.environ.get("KONFAI_STUDIO_LLM") or "anthropic").lower()
-        model = self._model or os.environ.get("KONFAI_STUDIO_MODEL") or DEFAULT_MODEL
-        if backend in {"openai", "local", "vllm", "ollama"}:
+        model = self._model or DEFAULT_MODEL
+        if _brain_name(self._brain) == "openai":
             self._kind, self._backend = "openai", OpenAIBackend(mcp_tools, self._call_tool, model, self._effort)
         else:
             self._kind, self._backend = "anthropic", AnthropicBackend(mcp_tools, self._call_tool, model, self._effort)
@@ -620,9 +628,9 @@ def _stringify_content(content: Any) -> str:
 
 
 def _workspace_cwd() -> str:
-    root = os.environ.get("KONFAI_MCP_WORKSPACES_ROOT") or os.path.expanduser("~/KonfAI_Workspaces")
-    os.makedirs(root, exist_ok=True)
-    return root
+    root = _workspace_root()
+    root.mkdir(parents=True, exist_ok=True)
+    return str(root)
 
 
 _BUILTIN_TOOLS = ["Read", "Glob", "Grep", "WebFetch", "WebSearch", "ListMcpResourcesTool", "ReadMcpResourceTool"]
@@ -639,8 +647,6 @@ class ClaudeCodeAgent:
     def __init__(
         self,
         session: str = "default",
-        mcp_command: str = "konfai-mcp",
-        mcp_args: list[str] | None = None,
         model: str | None = None,
         resume: str | None = None,
         on_session_id: Callable[[str], None] | None = None,
@@ -650,9 +656,8 @@ class ClaudeCodeAgent:
 
         # KONFAI_MCP_SESSION isolates each task's konfai-mcp workspace (jobs, configs, runs).
         env = {**os.environ, "KONFAI_MCP_TRANSPORT": "stdio", "KONFAI_MCP_SESSION": session}
-        command = _resolve_mcp_command(mcp_command)
         options = ClaudeAgentOptions(
-            mcp_servers={"konfai": {"type": "stdio", "command": command, "args": mcp_args or [], "env": env}},
+            mcp_servers={"konfai": {"type": "stdio", "command": _mcp_command(), "args": [], "env": env}},
             strict_mcp_config=True,
             permission_mode="bypassPermissions",
             # The assistant drives KonfAI through its MCP tools and does not run shell or write files. Its
@@ -663,7 +668,7 @@ class ClaudeCodeAgent:
             tools=_BUILTIN_TOOLS,
             system_prompt=SYSTEM_PROMPT,
             setting_sources=[],
-            model=model or os.environ.get("KONFAI_STUDIO_MODEL") or None,
+            model=model,
             effort=cast(Any, effort),
             cwd=_workspace_cwd(),
             resume=resume,  # continue the prior transcript after a server restart
@@ -741,6 +746,8 @@ class ClaudeCodeAgent:
 
         await self._client.query(user_message)
         async for message in self._client.receive_response():
+            if self._on_session_id and (conversation := getattr(message, "session_id", None)):
+                self._on_session_id(conversation)  # from the first message: a turn cut short is resumed too
             if isinstance(message, AssistantMessage):
                 for block in message.content:
                     if isinstance(block, TextBlock):
@@ -759,8 +766,6 @@ class ClaudeCodeAgent:
                             preview = _stringify_content(block.content)
                             yield {"type": "tool_result", "name": name, "ok": ok, "preview": preview}
             elif isinstance(message, ResultMessage):
-                if self._on_session_id and getattr(message, "session_id", None):
-                    self._on_session_id(message.session_id)  # persist so a restart can resume it
                 # A turn the user cut short comes back flagged as an error, with an SDK diagnostic for a
                 # message. It is not a failure and must not read as one: the next turn works (verified
                 # against the SDK, interrupted both mid-text and mid-tool), and the correction they typed
@@ -822,8 +827,7 @@ async def _one_shot_claude(prompt: str) -> str:
 async def suggest_title(text: str, brain: str | None = None) -> str:
     """A short experiment title for the user's first message, named by the LLM (one-shot, isolated
     from the task conversation) with a heuristic fallback so it never fails the turn."""
-    backend = (brain or os.environ.get("KONFAI_STUDIO_LLM") or "claude-code").lower()
-    if backend in {"claude-code", "claude", "subscription", "agent-sdk"}:
+    if _brain_name(brain) == "claude-code":
         if title := _clean_title(await _one_shot_claude(_TITLE_PROMPT.format(text=text[:800]))):
             return title
     return _heuristic_title(text)
@@ -838,7 +842,7 @@ async def call_mcp_tool(session: str, tool: str, args: dict[str, Any] | None = N
     from fastmcp.client.transports import StdioTransport
 
     env = {**os.environ, "KONFAI_MCP_TRANSPORT": "stdio", "KONFAI_MCP_SESSION": session}
-    client = Client(StdioTransport(_resolve_mcp_command("konfai-mcp"), [], env=env, keep_alive=False))
+    client = Client(StdioTransport(_mcp_command(), [], env=env, keep_alive=False))
     try:
         async with client:
             result = await client.call_tool(tool, args or {})
@@ -862,8 +866,10 @@ def make_agent(
     the Claude Code brain resumes its SDK transcript (``resume``/``on_session_id``); the API brains
     reload their history (``history_file``).
     """
-    backend = (brain or os.environ.get("KONFAI_STUDIO_LLM") or "claude-code").lower()
-    if backend in {"claude-code", "claude", "subscription", "agent-sdk"}:
+    backend = _brain_name(brain)
+    if backend == "claude-code":
         _require_claude_code()
         return ClaudeCodeAgent(session, model=model, resume=resume, on_session_id=on_session_id, effort=effort)
+    if backend == "openai" and not model:
+        raise RuntimeError("This backend serves several models: name one in the Model box, or in KONFAI_STUDIO_MODEL.")
     return StudioAgent(session, brain=backend, model=model, history_file=history_file, effort=effort)

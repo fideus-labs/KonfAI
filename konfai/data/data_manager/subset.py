@@ -27,8 +27,6 @@ from collections.abc import Sequence
 
 import numpy as np
 
-from konfai.utils.dataset import Attribute
-
 
 def case_list_encoding() -> str:
     """The encoding of a case-list file: the one case names, which are folder and file names, are
@@ -62,15 +60,9 @@ class Subset:
             text = data.decode(locale.getpreferredencoding(False))
         return [name.strip() for name in io.StringIO(text, newline=None) if name.strip()]
 
-    def requires_infos(self) -> bool:
-        """Return whether this subset implementation needs per-sample metadata."""
-        return self.__class__.__call__ is not Subset.__call__
-
     @staticmethod
     def _is_slice_selector(subset: str) -> bool:
-        start, sep, end = subset.partition(":")
-        if sep == "":
-            return False
+        start, _, end = subset.partition(":")
         return start.lstrip("-").isdigit() and end.lstrip("-").isdigit()
 
     def _resolve_selector(self, subset: str | int, names: list[str]) -> tuple[set[int], bool]:
@@ -139,23 +131,18 @@ class Subset:
         they only remove from what the inclusions brought, and a subset that ONLY excludes is
         defined against the full list, so it asks for it.
         """
-        if self.requires_infos():
-            return None  # a subclass selecting on geometry: it is handed every case, and picks
         selectors = self.subset if isinstance(self.subset, list) else [self.subset]
         included = [self._included_names(s) for s in selectors if s is not None and not self._excludes(s)]
         return None if not included or None in included else set().union(*included)  # type: ignore[arg-type]
 
-    def __call__(self, names: list[str], infos: dict[str, tuple[list[int], Attribute]]) -> set[str]:
+    def __call__(self, names: list[str]) -> set[str]:
         names = sorted(names)
 
         if self.subset is None:
-            index = list(range(0, len(names)))
-        elif isinstance(self.subset, list):
-            # An empty list selects nothing: only a list of ONLY exclusions reads as "everything but".
-            index = self._resolve_selectors(self.subset, names) if self.subset else []
-        else:
-            index = self._resolve_selectors([self.subset], names)
-        return {names[i] for i in index}
+            return set(names)
+        selectors = self.subset if isinstance(self.subset, list) else [self.subset]
+        # An empty list selects nothing: only a list of ONLY exclusions reads as "everything but".
+        return {names[i] for i in self._resolve_selectors(selectors, names)} if selectors else set()
 
     def __str__(self):
         return f"Subset : {self.subset} shuffle : {self.shuffle} shuffle_window : {self.shuffle_window}"

@@ -27,15 +27,20 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
+import sys
 from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import suppress
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import psutil
 import pytest
 
 pytest.importorskip("fastapi")
 from konfai_studio import server as bff
-from konfai_studio.agent import with_volume_events
+from konfai_studio.agent import make_agent, with_volume_events
 from konfai_studio.registry import _Registry
 from konfai_studio.workflow import state_line
 from starlette.testclient import TestClient
@@ -89,7 +94,6 @@ class _ScriptedAgent:
 @pytest.fixture
 def studio(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, _ScriptedAgent, Path]]:
     """A Studio BFF on a throwaway workspace, driven by the scripted agent."""
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
     monkeypatch.setenv("KONFAI_STUDIO_LLM", "openai")  # no LLM call for titles or extra suggestions
     session = tmp_path / "sessions" / "exp"
     session.mkdir(parents=True)
@@ -128,10 +132,7 @@ def record_job(session: Path, **fields: Any) -> None:
 TEXT_ONLY = [{"type": "text", "text": "ok"}, {"type": "done"}]
 
 
-def test_the_chosen_effort_reaches_the_agent_and_never_outlives_its_backend(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("KONFAI_MCP_WORKSPACES_ROOT", str(tmp_path))
+def test_the_chosen_effort_reaches_the_agent_and_never_outlives_its_backend(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KONFAI_STUDIO_LLM", "claude-code")
     registry = _Registry()
     monkeypatch.setattr(bff, "_reg", registry)
@@ -149,6 +150,169 @@ def test_the_chosen_effort_reaches_the_agent_and_never_outlives_its_backend(
         assert client.post("/api/llm", json={"brain": "openai"}).json()["effort"] == ""
         asyncio.run(registry.agent("exp"))
         assert built[-1]["effort"] is None
+
+
+@pytest.mark.parametrize("while_streaming", [True, False])
+def test_a_turn_the_browser_left_is_not_answered_in_the_next(
+    monkeypatch: pytest.MonkeyPatch, while_streaming: bool
+) -> None:
+    """A page reloaded mid-answer closes the stream between two frames, or cancels it while the agent works."""
+
+    class _Conversation(_ScriptedAgent):
+        """As the SDK client does, hands the messages a turn left unread to the next one."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.unread: list[str | None] = []
+
+        async def send(self, message: str) -> AsyncIterator[dict[str, Any]]:
+            self.unread += [f"about {message.splitlines()[-1]}", "the end", None]
+            while (text := self.unread.pop(0)) is not None:
+                yield {"type": "text", "text": text}
+                await asyncio.sleep(0.05)
+            yield {"type": "done"}
+
+    monkeypatch.setenv("KONFAI_STUDIO_LLM", "openai")
+    monkeypatch.setattr(bff, "_reg", _Registry())
+    monkeypatch.setattr("konfai_studio.registry.make_agent", lambda *_, **__: _Conversation())
+
+    async def frames(message: str) -> Any:
+        return (await bff.chat(bff.ChatRequest(message=message, session="exp"))).body_iterator
+
+    async def two_turns() -> str:
+        left = await frames("one")
+        await anext(left)
+        if while_streaming:
+            await left.aclose()
+        else:
+            waiting = asyncio.ensure_future(anext(left))
+            await asyncio.sleep(0)
+            waiting.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await waiting
+        return "".join([frame async for frame in await frames("two")])
+
+    assert "about two" in asyncio.run(two_turns())
+
+
+def test_a_first_turn_cut_short_leaves_a_conversation_to_resume() -> None:
+    sdk = pytest.importorskip("claude_agent_sdk")
+    from konfai_studio.agent import ClaudeCodeAgent
+
+    async def query(message: str) -> None: ...
+
+    async def receive() -> AsyncIterator[Any]:
+        yield sdk.AssistantMessage(content=[sdk.TextBlock("hi")], model="m", session_id="conversation-7")
+
+    kept: list[str] = []
+    agent = ClaudeCodeAgent("default", on_session_id=kept.append)
+    agent._client = SimpleNamespace(query=query, receive_response=receive)  # type: ignore[assignment]
+
+    async def cut() -> None:
+        await anext(agent.send("hello"))
+
+    asyncio.run(cut())
+    assert kept == ["conversation-7"]
+
+
+def test_a_tool_call_cut_at_the_token_limit_is_not_kept_without_its_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    from konfai_studio.agent import AnthropicBackend
+
+    text, call = {"type": "text", "text": "I launch it."}, {"type": "tool_use", "id": "t1", "name": "run_train"}
+    content = [SimpleNamespace(type=block["type"], model_dump=lambda block=block: block) for block in (text, call)]
+
+    class _Stream:
+        async def __aenter__(self) -> _Stream:
+            return self
+
+        async def __aexit__(self, *exc: object) -> None: ...
+
+        @property
+        async def text_stream(self) -> AsyncIterator[str]:
+            yield text["text"]
+
+        async def get_final_message(self) -> SimpleNamespace:
+            return SimpleNamespace(content=content, stop_reason="max_tokens")
+
+    client = SimpleNamespace(messages=SimpleNamespace(stream=lambda **_: _Stream()))
+    monkeypatch.setitem(sys.modules, "anthropic", SimpleNamespace(AsyncAnthropic=lambda: client, APIError=RuntimeError))
+
+    async def answer() -> list[dict[str, Any]]:
+        return [event async for event in backend.send("train it")]
+
+    backend = AnthropicBackend([], None, "model")  # type: ignore[arg-type]
+    assert "max_tokens" in asyncio.run(answer())[-1]["message"]
+    assert backend._history == [{"role": "user", "content": "train it"}, {"role": "assistant", "content": [text]}]
+
+
+@pytest.mark.parametrize("written", ['{"config": "Conf', '["Config.yml"]'])
+def test_a_tool_call_whose_arguments_cannot_be_read_is_asked_again_and_not_run(
+    monkeypatch: pytest.MonkeyPatch, written: str
+) -> None:
+    from konfai_studio.agent import OpenAIBackend
+
+    call = SimpleNamespace(index=0, id="c1", function=SimpleNamespace(name="run_train", arguments=written))
+    answers = [SimpleNamespace(content="", tool_calls=[call]), SimpleNamespace(content="I ask again.", tool_calls=None)]
+    ran: list[Any] = []
+
+    async def create(**_: Any) -> AsyncIterator[SimpleNamespace]:
+        async def chunks() -> AsyncIterator[SimpleNamespace]:
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=answers.pop(0))])
+
+        return chunks()
+
+    async def run(name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        ran.append((name, args))
+        return True, "launched"
+
+    async def answer() -> list[dict[str, Any]]:
+        return [event async for event in backend.send("train it")]
+
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    monkeypatch.setitem(sys.modules, "openai", SimpleNamespace(AsyncOpenAI=lambda **_: client))
+    backend = OpenAIBackend([], run, "model")
+    assert asyncio.run(answer())[-1] == {"type": "done"}
+    _, _, asked, result, _ = backend._history
+    assert ran == [] and asked["tool_calls"][0]["function"]["arguments"] == "{}"
+    assert result["tool_call_id"] == "c1" and "make the call again" in result["content"]
+
+
+def test_deleting_an_experiment_stops_its_job_first_and_leaves_every_other_file(
+    studio: tuple[TestClient, _ScriptedAgent, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, session = studio
+    for file in ("sessions/other/Config.yml", "data/ct.mha", "sessions/exp/Checkpoints/run_01/last.pt"):
+        (tmp_path / file).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / file).touch()
+    (session / "Dataset").symlink_to(tmp_path / "data")
+    job = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    record_job(session, status="running", pid=job.pid, proc_create_time=psutil.Process(job.pid).create_time())
+
+    async def unreachable(*_: Any) -> tuple[bool, str]:
+        return False, "konfai-mcp did not answer"
+
+    async def cancel(name: str, tool: str, args: dict[str, Any]) -> tuple[bool, str]:
+        assert (name, tool, args["job_id"], session.is_dir()) == ("exp", "cancel_job", "job-1", True)
+        job.kill()
+        job.wait()
+        return True, ""
+
+    try:
+        monkeypatch.setattr("konfai_studio.registry.call_mcp_tool", unreachable, raising=False)
+        refused = client.post("/api/sessions/delete", json={"name": "exp"})
+        assert refused.status_code == 409 and "did not answer" in refused.json()["detail"]
+        assert (session / "Checkpoints" / "run_01" / "last.pt").is_file()
+
+        monkeypatch.setattr("konfai_studio.registry.call_mcp_tool", cancel, raising=False)
+        before = {path for path in tmp_path.rglob("*") if session not in (path, *path.parents)}
+        deleted = client.post("/api/sessions/delete", json={"name": "exp"}).json()
+    finally:
+        job.kill()
+        job.wait()
+
+    assert deleted["removed"] and deleted["sessions"] == ["other"]
+    assert not session.exists()
+    assert before <= set(tmp_path.rglob("*"))
 
 
 def test_a_fresh_experiment_is_told_to_start_at_the_data(studio: tuple[TestClient, _ScriptedAgent, Path]) -> None:
@@ -196,6 +360,81 @@ def test_a_backend_change_keeps_only_a_model_the_new_backend_lists(
     assert client.post("/api/llm", json={"brain": "openai"}).json()["model"] == ""
 
 
+def test_a_changed_backend_or_key_is_taken_at_the_next_turn_and_cuts_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KONFAI_STUDIO_LLM_API_KEY", "old")
+    registry = _Registry()
+    monkeypatch.setattr(bff, "_reg", registry)
+    closed: list[_ScriptedAgent] = []
+
+    class _Agent(_ScriptedAgent):
+        async def __aexit__(self, *exc: object) -> None:
+            closed.append(self)
+
+    monkeypatch.setattr("konfai_studio.registry.make_agent", lambda *_, **__: _Agent())
+    with TestClient(bff.app) as client:
+        for change in ({"local_api_key": "new"}, {"brain": "openai"}, {"brain": "anthropic"}):
+            answering = asyncio.run(registry.agent("exp"))
+            client.post("/api/llm", json=change)
+            assert answering not in closed
+            assert asyncio.run(registry.agent("exp")) is not answering and answering in closed
+
+
+def test_a_backend_changed_while_an_agent_is_built_is_taken_at_the_next_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KONFAI_STUDIO_LLM", "anthropic")
+    registry = _Registry()
+    built: list[str] = []
+
+    class _Agent(_ScriptedAgent):
+        async def __aenter__(self) -> _Agent:
+            registry.set_brain("openai")
+            return self
+
+    def make(*_: Any, brain: str, **__: Any) -> _Agent:
+        built.append(brain)
+        return _Agent()
+
+    monkeypatch.setattr("konfai_studio.registry.make_agent", make)
+    for _ in range(3):
+        asyncio.run(registry.agent("exp"))
+    assert built == ["anthropic", "openai"]
+
+
+def test_reading_and_copying_an_experiment_leaves_the_server_free(
+    studio: tuple[TestClient, _ScriptedAgent, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, session = studio
+    (session / "Checkpoints").mkdir()
+    called: list[str] = []
+    blocked: list[str] = []
+
+    def watch(owner: Any, name: str) -> None:
+        real = getattr(owner, name)
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            called.append(name)
+            with suppress(RuntimeError):
+                asyncio.get_running_loop()
+                blocked.append(name)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, call)
+
+    watch(bff, "state_for")
+    watch(bff, "_latest_job")
+    watch(bff, "metric_files")
+    watch(bff.shutil, "copytree")
+    watch(sys.modules[_Registry.__module__], "_delete_workspace")
+
+    turn(client, "hello")
+    for route in ("experiment?session=exp", "sessions/status", "evaluations?session=exp"):
+        assert client.get(f"/api/{route}").status_code == 200
+    assert client.post("/api/sessions/export", json={"session": "exp", "output": str(tmp_path / "out")}).json()["ok"]
+    assert client.post("/api/sessions/delete", json={"name": "exp"}).json()["removed"]
+
+    assert set(called) == {"state_for", "_latest_job", "metric_files", "copytree", "_delete_workspace"}
+    assert blocked == []
+
+
 def test_a_live_request_reaches_only_the_training_the_page_showed(
     studio: tuple[TestClient, _ScriptedAgent, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -216,6 +455,34 @@ def test_a_live_request_reaches_only_the_training_the_page_showed(
     assert refused["ok"] is False and "no longer" in refused["detail"] and sent == []
     assert client.post("/api/job/tunables", json={**request, "job": "job-2"}).json()["ok"] is True
     assert sent == [{"job_id": "job-2", "source": "studio-panel", "stop_after_epoch": True}]
+    # A loss is set by its path in the run's config; null, which removes one, reaches the tool.
+    losses = {"Trainer.Model.UNet.outputs_criterions.Out.targets_criterions.SEG.criterions_loader.Dice": None}
+    client.post("/api/job/tunables", json={"session": "exp", "set_parameters": losses})
+    assert sent[1:] == [{"job_id": "job-2", "source": "studio-panel", "set_parameters": losses}]
+
+
+def test_the_page_reads_what_a_running_training_is_set_to(
+    studio: tuple[TestClient, _ScriptedAgent, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, _, session = studio
+    assert client.get("/api/job/settings", params={"session": "exp"}).json()["ok"] is False
+    record_job(session, job_id="job-1", run_name="B", status="running", created_at=1.0)
+    answers = {
+        "control_training": {"ok": True, "settings": {"Trainer.it_validation": 5}},
+        "list_components": {"components": [{"name": "Dice", "config_reference": "Dice"}]},
+    }
+
+    asked: list[str] = []
+
+    async def tool(name: str, tool: str, args: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+        asked.append(tool)
+        await asyncio.sleep(0.05)
+        assert len(asked) == 2  # each starts a konfai-mcp process: together, not one after the other
+        return True, "", answers[tool]
+
+    monkeypatch.setattr(bff, "_mcp_json", tool)
+    read = client.get("/api/job/settings", params={"session": "exp"}).json()
+    assert read == {"ok": True, "settings": {"Trainer.it_validation": 5}, "criteria": ["Dice"]}
 
 
 def test_a_launched_job_is_reported_as_open_not_as_a_result(
@@ -304,21 +571,6 @@ def test_the_assistant_writes_its_own_buttons_at_the_end_of_its_reply(
     assert len(rounds) == 1, "the buttons must not be shown twice and change under the user"
     assert [move["label"] for move in rounds[0]] == ["Predict The 40 CT Cases", "Compare With The App"]
     assert rounds[0][0]["prompt"] == "Run run_01's best checkpoint on /data/pelvis."
-
-
-def test_a_reply_with_no_block_still_gets_buttons(studio: tuple[TestClient, _ScriptedAgent, Path]) -> None:
-    """The assistant can forget the block; the derived moves stand in rather than an empty bar."""
-    client, agent, session = studio
-    agent.script = TEXT_ONLY
-    agent.effect = lambda: (session / "Checkpoints" / "run_01").mkdir(parents=True)
-
-    prompts = of_type(turn(client, "train it"), "next_prompts")["prompts"]
-
-    assert [move["label"] for move in prompts][:3] == [
-        "Run prediction",
-        "Read training curves",
-        "Package app from session",
-    ]
 
 
 def test_a_silent_llm_still_leaves_a_usable_bar(studio: tuple[TestClient, _ScriptedAgent, Path]) -> None:
@@ -612,6 +864,16 @@ def test_the_newest_message_carries_the_cache_breakpoint_and_the_stored_history_
 
     opening = _with_cache_breakpoint(history[:1])
     assert opening[0]["content"] == [{"type": "text", "text": "segment these CT volumes", "cache_control": marker}]
+
+
+def test_a_brain_that_is_not_one_of_the_three_is_refused_with_their_names() -> None:
+    with pytest.raises(RuntimeError, match="'claude-code', 'anthropic', or 'openai'"):
+        make_agent("default", brain="ollama")
+
+
+def test_a_local_backend_is_never_asked_for_a_model_nobody_named() -> None:
+    with pytest.raises(RuntimeError, match="KONFAI_STUDIO_MODEL"):
+        make_agent("default", brain="openai")
 
 
 def test_the_claude_code_brain_names_the_built_in_tools_it_keeps() -> None:

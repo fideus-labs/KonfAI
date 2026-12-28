@@ -16,8 +16,10 @@
 
 from typing import cast
 
+import numpy as np
 import pytest
 import torch
+from konfai.data.patching import Gaussian, GaussianFloat16, StreamingAccumulator
 from konfai.data.reduction import Concat, Mean
 from konfai.data.transform import InferenceStack, KeepLargestComponent, Resample, Softmax
 from konfai.predictor import OutputDataset
@@ -210,6 +212,28 @@ def test_accumulate_device_budgets_the_streaming_window_not_the_whole_volume(mon
     streaming = StreamingAccumulator(patch_slices, [16, 256, 256], patch_combine=combine, batch=False)
     assert ds._accumulate_device(patch, whole).type == "cpu"
     assert ds._accumulate_device(patch, streaming).type == "cuda"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU accumulation only applies on CUDA")
+@pytest.mark.parametrize("combine_cls", [Gaussian, GaussianFloat16])
+def test_the_blend_of_many_classes_holds_under_what_it_is_counted_and_that_under_three_windows(combine_cls) -> None:
+    size, shape = [128, 64, 64], [230, 160, 160]
+    combine = combine_cls()
+    combine.set_patch_config(size, 26)
+    slices = get_patch_slices_from_shape(size, shape, 26)
+    window = StreamingAccumulator(slices, size, patch_combine=combine, batch=False)
+    layer = torch.rand(124, *size, dtype=torch.float16, device="cuda")
+    counted = _dataset(0)._accumulation_bytes(layer, window)
+    torch.cuda.empty_cache()
+    torch.cuda.reset_peak_memory_stats()
+    before = torch.cuda.memory_allocated()
+    for index in range(len(slices)):
+        for _, slab in window.release(index):
+            slab.float().softmax(0).argmax(0).cpu()
+        window.add_layer(index, layer)
+    held = torch.cuda.max_memory_allocated() - before
+    footprint = 124 * int(np.prod(window.footprint_shape)) * 2
+    assert footprint < held <= counted < 3 * footprint
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU reduction only applies on CUDA")

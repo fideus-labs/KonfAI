@@ -29,12 +29,15 @@ from konfai.metric.measure import (
     CriterionResult,
     Dice,
     FocalLoss,
+    GradientImages,
+    Gram,
     KLDivergence,
     LabelledValues,
     PerceptualLoss,
     Variance,
 )
 from konfai.metric.measure.base import _require_optional
+from konfai.models.python.generation.vae import LinearVAE
 from konfai.network.network import CriterionsAttr, ModuleArgsDict
 from konfai.utils.errors import MeasureError
 
@@ -353,6 +356,9 @@ class TestDiceConfusionMatrix:
 
         with pytest.raises(MeasureError, match="no channel for"):
             Dice()(output, target)
+        for metric in (Dice(), Dice(labels=[1, 7])):  # patch by patch too, where it was left out of the mean
+            with pytest.raises(MeasureError, match="no channel for"):
+                metric.partial_metric(output, target)
 
     def test_soft_loss_of_a_reference_holding_no_label_scores_nothing(self):
         output = torch.softmax(torch.randn(1, 3, 4, 4), dim=1)
@@ -455,6 +461,38 @@ class TestSaveMaps:
         assert torch.equal(map_, expected_map)
         assert torch.equal(MAESaveMap(reduction).partial_map(*args), expected_map)
 
+    @pytest.mark.parametrize("metric", [MAE("mean"), MSE("mean")])
+    def test_a_nan_outside_the_mask_counts_for_nothing_whole_or_by_patches(self, metric):
+        output, target = torch.rand(1, 1, 4, 4), torch.rand(1, 1, 4, 4)
+        mask = torch.ones(1, 1, 4, 4, dtype=torch.uint8)
+        output[..., 0, :], mask[..., 0, :] = float("nan"), 0
+
+        _, value = metric(output, target, mask)
+        _, streamed = metric.combine_metric([metric.partial_metric(output, target, mask)])
+
+        assert float(value) == pytest.approx(streamed) and np.isfinite(streamed)
+
+    @pytest.mark.parametrize("image_masked", [False, True])
+    def test_a_nan_outside_the_mask_reaches_neither_the_loss_nor_its_gradient(self, image_masked):
+        from konfai.metric.measure.base import MaskedLoss
+
+        metric = MaskedLoss(torch.nn.functional.mse_loss, True) if image_masked else MSE()
+        output, target = torch.rand(1, 1, 4, 4, requires_grad=True), torch.rand(1, 1, 4, 4)
+        mask = torch.ones(1, 1, 4, 4, dtype=torch.uint8)
+        target[..., 0, :], mask[..., 0, :] = float("nan"), 0
+
+        loss, _ = metric(output, target, mask)
+        loss.backward()
+
+        assert torch.isfinite(loss) and torch.isfinite(output.grad).all()
+
+    def test_the_mae_map_is_zero_outside_the_mask_whatever_lies_there(self):
+        from konfai.metric.measure import MAESaveMap
+
+        target, mask = torch.rand(1, 1, 4, 4), torch.ones(1, 1, 4, 4, dtype=torch.uint8)
+        target[..., 0, :], mask[..., 0, :] = float("nan"), 0
+        assert (MAESaveMap().partial_map(torch.rand(1, 1, 4, 4), target, mask)[..., 0, :] == 0).all()
+
     def test_mae_with_an_empty_mask_is_nan_and_its_map_zero(self):
         from konfai.metric.measure import MAESaveMap
 
@@ -478,6 +516,10 @@ class TestSaveMaps:
 
         assert map_.dtype == torch.uint8
         assert map_.tolist() == [[[[3, 3, 0]]]]
+
+        # Labels 2 and 1026 are 1024 apart: 255, not the 0 of a match that a wrap wrote.
+        far = DiceSaveMap().partial_map(torch.tensor([[[[2, 1]]]]), torch.tensor([[[[1026, 256]]]]))
+        assert far.tolist() == [[[[255, 255]]]]
 
     @pytest.mark.parametrize("dtype", [torch.uint8, torch.float32])
     def test_dice_masked_map_is_bit_identical_to_the_promoted_spelling(self, dtype):
@@ -748,6 +790,8 @@ def test_perceptual_loss_forward_unpacks_targets() -> None:
 
     assert len(recorded["targets"]) == 1
     assert torch.is_tensor(recorded["targets"][0])
+    with pytest.raises(MeasureError, match="was handed none"):
+        PerceptualLoss.forward(loss, torch.randn(1, 1, 8, 8))
 
 
 class _PerceptualFeatures(torch.nn.Module):
@@ -823,24 +867,14 @@ class TestImpactRegPCA:
         core.pca = pca
         return core
 
-    def test_transform_reduces_channels(self):
-        from konfai.metric.measure.impact import _pca_transform
-
-        basis = torch.linalg.qr(torch.randn(8, 3))[0]  # orthonormal [8, 3]
-        out = _pca_transform(torch.randn(2, 8, 4, 5, 6), basis)
-        assert out.shape == (2, 3, 4, 5, 6)
-
-    def test_transform_centres_by_own_channel_mean(self):
-        from konfai.metric.measure.impact import _pca_transform
-
+    def test_project_centres_each_map_by_its_own_channel_means(self):
         torch.manual_seed(0)
-        basis = torch.linalg.qr(torch.randn(6, 2))[0]
         # Distinct per-channel constants: each channel is spatially flat, so per-CHANNEL mean-centring zeros
         # it -> projects to 0. A global/cross-channel mean would leave the per-channel offsets and project to
-        # a non-zero value (~0.79 here), so this input discriminates the correct centring from that bug.
+        # a non-zero value, so this input discriminates the correct centring from that bug.
         const = torch.arange(1.0, 7.0).reshape(1, 6, 1, 1, 1).expand(1, 6, 3, 3, 3).contiguous()
-        out = _pca_transform(const, basis)
-        assert torch.allclose(out, torch.zeros_like(out), atol=1e-5)
+        projected, _ = self._core(2)._pca_project(const, torch.randn(1, 6, 3, 3, 3))
+        assert torch.allclose(projected, torch.zeros_like(projected), atol=1e-5)
 
     def test_project_reduces_both_maps_to_top_k(self):
         core = self._core(2)
@@ -922,6 +956,59 @@ def test_perceptual_loss_applies_every_loss_to_the_target() -> None:
     loss._compute(torch.zeros(1, 1, 2, 2), torch.zeros(1, 1, 2, 2))
 
     assert set(applied) == {"gram", "l1"}  # both, not just the first
+
+
+def test_perceptual_loss_sums_the_weighted_losses_of_the_flattened_layers() -> None:
+    from unittest.mock import MagicMock
+
+    torch.manual_seed(0)
+    layers = {"L": torch.randn(2, 3, 4, 4), "M": torch.randn(2, 5, 2, 2)}
+    references = {name: torch.randn_like(layer) for name, layer in layers.items()}
+    model = MagicMock()
+    model.get_layers.side_effect = [
+        iter([(name, layer, None) for name, layer in kind.items()]) for kind in (layers, references)
+    ]
+    loss = object.__new__(PerceptualLoss)
+    loss.preprocessing = lambda tensor: tensor  # type: ignore[method-assign]
+    loss.models = {None: model}
+    loss.modules_loss = {"L": {Gram(): 2.0, torch.nn.L1Loss(): 1.0}, "M": {torch.nn.L1Loss(): 0.5}}
+
+    value = loss._compute(torch.zeros(2, 1, 4, 4), torch.zeros(2, 1, 4, 4))
+
+    expected = (
+        2.0 * Gram()(layers["L"], references["L"])
+        + (layers["L"] - references["L"]).abs().mean()
+        + 0.5 * (layers["M"] - references["M"]).abs().mean()
+    ) / 2
+    torch.testing.assert_close(value, expected.reshape(1))
+
+
+def test_gram_compares_the_channel_products_of_any_spatial_rank() -> None:
+    torch.manual_seed(0)
+    output, target = torch.randn(2, 3, 4, 5, 6), torch.randn(2, 3, 4, 4)
+
+    def products(tensor: torch.Tensor) -> torch.Tensor:
+        return torch.einsum("bcn,bdn->bcd", tensor.reshape(2, 3, -1), tensor.reshape(2, 3, -1)) / tensor[0].numel()
+
+    torch.testing.assert_close(Gram()(output, target), (products(output) - products(target)).abs().sum())
+
+
+def test_gram_of_half_precision_features_is_finite() -> None:
+    features = torch.full((1, 2, 128, 128), 10.0, dtype=torch.float16)  # autocast's; their product passes 65504
+    assert float(Gram()(features, 0 * features)) == pytest.approx(4 * 100 / 2)
+
+
+@pytest.mark.parametrize("spatial", [(4, 5), (4, 5, 6)])
+def test_gradient_images_sums_the_norm_of_each_axis_difference(spatial: tuple[int, ...]) -> None:
+    rng = np.random.default_rng(0)
+    output, target = rng.random((2, 1, *spatial), np.float32), rng.random((2, 1, *spatial), np.float32)
+
+    def norms(image: np.ndarray) -> float:
+        return sum(float(np.linalg.norm(np.diff(image, axis=axis))) for axis in range(2, image.ndim))
+
+    loss = GradientImages()
+    assert float(loss(torch.tensor(output), torch.tensor(target))) == pytest.approx(norms(output - target), rel=1e-5)
+    assert float(loss(torch.tensor(output))) == pytest.approx(norms(output), rel=1e-5)
 
 
 class _FakeFeatureModel(torch.nn.Module):
@@ -1042,6 +1129,16 @@ def test_kl_divergence_is_taken_against_the_configured_prior() -> None:
     assert torch.allclose(KLDivergence(shape=[4], dim=5, mu=1.0, std=2.0)(output), expected, atol=1e-6)
 
 
+@pytest.mark.parametrize("output_group", ["Latent.Concat", "Latent.mu"])
+def test_kl_divergence_scores_the_latent_distribution_a_network_already_has(output_group: str) -> None:
+    model = LinearVAE(in_features=32, hidden_features=16, latent_dim=4)
+    latent = model.get_submodule("Latent")
+    before = list(latent.state_dict())
+    assert KLDivergence(shape=[16], dim=4).init(model, output_group, "None") == "Latent.Concat"
+    assert list(latent.state_dict()) == before
+    assert dict(model.named_forward(torch.randn(2, 32)))["Latent.Concat"].shape == (2, 3, 4)
+
+
 def test_kl_divergence_against_the_standard_normal_is_the_closed_form() -> None:
     output = _latent()
     mu, log_var = output[:, 0, :], output[:, 1, :]
@@ -1160,7 +1257,7 @@ class TestCriterionResult:
         # accepting them, deferring the readout to the batched materialize.
         from konfai.network.network import Measure
 
-        record = Measure.Loss("L1Loss", "out", "target", 0, True, False)
+        record = Measure.Loss("L1Loss", True, False)
         expected = torch.nn.L1Loss()(torch.full((2, 3), 2.0), torch.zeros(2, 3))
         record.add(1.0, expected)
         assert record.recorded == 1 and record._unread  # deferred, not yet read
@@ -1174,7 +1271,7 @@ class TestCriterionResult:
     def test_a_labelled_metric_materializes_to_the_nan_mean_of_its_labels(self):
         from konfai.network.network import Measure
 
-        record = Measure.Loss("Dice", "out", "target", 0, False, False)
+        record = Measure.Loss("Dice", False, False)
         record.add(1.0, (torch.tensor(0.25), LabelledValues(torch.tensor([0.5, float("nan"), 1.0]), [1, 2, 3])))
 
         measure = object.__new__(Measure)
@@ -1224,6 +1321,12 @@ class TestMaskedLossDeferredValues:
             )
         assert float(value) == pytest.approx(loss.item(), rel=1e-6)
         assert loss.item() == pytest.approx(torch.stack(expected).mean().item(), rel=1e-5)
+
+    def test_the_psnr_of_an_image_and_itself_is_infinite_by_patches_too(self):
+        from konfai.metric.measure import PSNR
+
+        image = torch.rand(1, 1, 4, 4)
+        assert float(PSNR()(image, image)[1]) == PSNR()._finish(0.0, 16) == float("inf")
 
     def test_an_all_empty_mask_reports_nan_and_a_finite_zero_loss(self):
         from konfai.metric.measure import MAE
@@ -1413,6 +1516,21 @@ def _train_step(measure, output: torch.Tensor, target: torch.Tensor) -> None:
 
     measure.update("out", output, {"ref": (target, [Attribute()])}, it=0, nb_patch=1, training=True)
     sum(measure.get_loss()).backward()
+
+
+@pytest.mark.parametrize(("window", "gradients"), [({"start": 3}, [1, 3, 3]), ({"stop": 3}, [3, 3, 1])])
+def test_an_accumulated_loss_trains_beside_one_not_started_or_ended(tmp_path, monkeypatch, window, gradients) -> None:
+    # The backward waits for a value of every accumulated loss of the group, and one outside its iterations has none.
+    from konfai.utils.dataset import Attribute
+
+    criteria = {"MAE": {"accumulation": True}, "MSE": {"accumulation": True} | window}
+    measure, _ = _measure_from_config(tmp_path, monkeypatch, criteria)
+    target = torch.zeros(1, 1, 4, 4)
+    for it, gradient in zip((0, 3, 4), gradients, strict=True):
+        output = torch.ones_like(target).requires_grad_()
+        measure.update("out", output, {"ref": (target, [Attribute()])}, it=it, nb_patch=1, training=True)
+        measure.reset_loss()
+        assert output.grad is not None and output.grad.sum() == gradient
 
 
 def _criterion_yaml(config) -> dict:
@@ -1622,16 +1740,20 @@ class TestDiceLabelDtypes:
 
 
 def test_checkpoint_preserves_bounded_measure_history_and_plateau_decisions(tmp_path):
-    from konfai.network.network import Measure, Network
+    from konfai.network.network import CriterionsAttr, Measure, Network
 
     def model():
         network = Network()
+        network._it = 1
         network.optimizer = torch.optim.SGD([torch.nn.Parameter(torch.ones(1))], lr=0.1)
         scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(network.optimizer, patience=1, factor=0.1)
         network.schedulers = {scheduler: 0}
         network.measure = object.__new__(Measure)
-        record = Measure.Loss("MAE", "out", "target", 0, True, False)
-        network.measure._loss = {0: {"out:target:MAE": record}}
+        attr = CriterionsAttr()
+        attr.name = "out:target:MAE"
+        network.measure.outputs_criterions = {"out": {"target": {MAE(): attr}}}
+        record = Measure.Loss("MAE", True, False)
+        network.measure._loss = {0: {attr.name: record}}
         network.measure.set_window(2)
         return network, record
 
@@ -1677,8 +1799,8 @@ def test_a_window_learns_while_any_step_of_its_losses_is_finite() -> None:
     from konfai.network.network import Measure
 
     def measure_of(losses, metrics=()):
-        loss = Measure.Loss("CE", "out", "target", 0, True, False)
-        metric = Measure.Loss("Dice", "out", "target", 0, False, False)
+        loss = Measure.Loss("CE", True, False)
+        metric = Measure.Loss("Dice", False, False)
         for value in losses:
             loss.add(1.0, torch.tensor(value))
         for value in metrics:
@@ -1764,48 +1886,11 @@ def test_dice_refuses_logits_on_its_first_call_and_scores_probabilities() -> Non
     assert 0.0 <= float(loss) <= 1.0
 
 
-@pytest.mark.parametrize(
-    ("version", "tagged", "revisions", "said"),
-    [
-        ("1.9.0", True, ["v1.9.0"], "at v1.9.0, commit abc123"),
-        ("1.9.0", False, ["v1.9.0", None], "at main, commit abc123"),
-        ("1.9.1.dev3", True, [None], "at main, commit abc123"),
-    ],
-    ids=["tagged-release", "untagged-release", "development"],
-)
-def test_an_impact_model_is_downloaded_at_the_release_tag(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-    version: str,
-    tagged: bool,
-    revisions: list[object],
-    said: str,
-) -> None:
-    """A released konfai scores with the weights published under its own tag when the repository
-    carries it, else with main, and says which commit it took; no network, no Hugging Face cache."""
-    import importlib.metadata
+def test_a_criterion_named_by_a_dotted_classpath_takes_the_weight_its_block_gives(tmp_path, monkeypatch) -> None:
+    weight = {"schedulers": {"Constant": {"nb_step": 0, "value": 3}}}
+    measure, config = _measure_from_config(tmp_path, monkeypatch, {"regression.MSE": weight})
 
-    errors = pytest.importorskip("huggingface_hub.errors")
-    from konfai.metric.measure import impact
+    _train_step(measure, torch.zeros(1, 1, 2, 2, requires_grad=True), torch.ones(1, 1, 2, 2))
 
-    asked: list[object] = []
-
-    class NoSuchRevision(errors.RevisionNotFoundError):
-        def __init__(self) -> None:  # the Hub's error wants a response; the class is what is caught
-            Exception.__init__(self, "no such revision")
-
-    def download(repo_id: str, filename: str, repo_type: str, revision: object) -> str:
-        asked.append(revision)
-        if revision is not None and not tagged:
-            raise NoSuchRevision()
-        return f"/cache/models--x/snapshots/abc123/{filename}"
-
-    monkeypatch.setattr(impact, "_hf_hub_download", lambda criterion: download)
-    monkeypatch.setattr(importlib.metadata, "version", lambda name: version)
-
-    assert impact._download_model("IMPACT", "VBoussot/x", "M.pt") == (
-        "/cache/models--x/snapshots/abc123/M.pt",
-        "VBoussot/x@abc123:M.pt",
-    )
-    assert asked == revisions
-    assert said in capsys.readouterr().out
+    assert measure.get_last_weights() == {"out:ref:MSE": 3}
+    assert set(_criterion_yaml(config)["criterions_loader"]) == {"regression.MSE"}

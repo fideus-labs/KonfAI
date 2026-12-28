@@ -16,7 +16,8 @@ paths:
   tree. A bare name that becomes part of a path refuses separators.
 - App code runs unasked only for an app of a catalogue source, matched exactly: never by prefix, never by where a
   folder sits. A Hugging Face source covers its branches and tags, not a pull request's ref (`refs/pr/N`) or a bare
-  commit id, which anyone can publish. Everything else goes through `AppService._require_trust`.
+  commit id, which anyone can publish. Everything else goes through `AppService._require_trust`. `fidopt_run` runs
+  unasked only an app FidOpt's own catalogue lists, at no other revision.
 - `cancel_job` kills the job's whole process group, the DDP ranks included.
 - Over HTTP without a bearer token, the server binds to loopback only and answers loopback `Host` names only, unless
   `--i-know-this-is-insecure` is given.
@@ -34,6 +35,6 @@ paths:
 
 **Proving it works**
 
-Drive a real objective through a `fastmcp.Client`, as `test_mcp_server_segmentation_pipeline.py` does, on the fixtures
-`konfai-mcp/tests/make_fixtures.py` builds. Then check the job's status is `done` and open what it wrote (the config,
+Drive a real objective through a `fastmcp.Client`, as `test_mcp_server_segmentation_pipeline.py` does, on the datasets
+`konfai-mcp/tests/mcp_test_helpers.py` builds. Then check the job's status is `done` and open what it wrote (the config,
 `Predictions/`, the `Metric_*.json`): a tool that returns without an error has proved nothing.

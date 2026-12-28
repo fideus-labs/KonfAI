@@ -32,8 +32,8 @@ The procedure and its commands are in `docs/source/development.md` ("Cutting a r
 3. The four sibling suites are green: `konfai-apps`, `konfai-mcp`, `konfai-studio`, `konfai-scout` (AGENTS.md §6).
 4. `pytest tests/unit/test_packaging.py -m slow` is green. It tests the wheel, which is what users get, where the rest of
    the suite tests the source tree. `KONFAI_WHEEL=dist/` tests a wheel already built.
-5. `pixi run perf-check` is within its thresholds on a quiet machine, or the release notes name the regression
-   (`benchmarks/perf/README.md`).
+5. `pixi run perf-check --against vX.Y.Z`, the last release, names no slower stage on a quiet machine, or the release
+   notes name it (`benchmarks/perf/README.md`).
 6. If a public symbol changed: the Slicer checkouts were searched, and the contract tests pass.
 7. `CHANGELOG.md` holds the section of this version, edited: the publish workflow fails without it.
 8. Every bundle repository on Hugging Face holds the checkpoints its configs name, and is tagged `vX.Y.Z` once they are

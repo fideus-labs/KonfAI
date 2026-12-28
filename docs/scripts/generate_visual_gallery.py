@@ -44,27 +44,6 @@ IMAGE_SIZE = 512
 VIEWPORT_BACKGROUND = "#121819"
 
 
-def make_phantom(size: int = IMAGE_SIZE) -> torch.Tensor:
-    """Return a CT-like 2-D phantom with anatomy-shaped regions and acquisition artifacts."""
-    y, x = np.mgrid[-1 : 1 : complex(size), -1 : 1 : complex(size)]
-    body = ((x / 0.80) ** 2 + (y / 0.94) ** 2) <= 1
-    left_lung = (((x + 0.29) / 0.24) ** 2 + ((y + 0.10) / 0.40) ** 2) <= 1
-    right_lung = (((x - 0.29) / 0.24) ** 2 + ((y + 0.10) / 0.40) ** 2) <= 1
-    heart = (((x + 0.04) / 0.24) ** 2 + ((y - 0.12) / 0.31) ** 2) <= 1
-    vertebra = ((x / 0.10) ** 2 + ((y - 0.42) / 0.12) ** 2) <= 1
-    lesion = (((x - 0.27) / 0.07) ** 2 + ((y + 0.03) / 0.09) ** 2) <= 1
-
-    image = np.full((size, size), -1.15, dtype=np.float32)
-    image[body] = 0.05
-    image[left_lung | right_lung] = -0.72
-    image[heart] = 0.38
-    image[vertebra] = 1.20
-    image[lesion] = 0.22
-    image += 0.035 * np.sin(28 * x) * body
-    image += 0.018 * np.cos(34 * y) * body
-    return torch.from_numpy(image).unsqueeze(0)
-
-
 def load_medical_slice(path: Path, slice_index: int | None) -> torch.Tensor:
     """Load one anonymous 2-D slice from a public documentation volume."""
     import SimpleITK as sitk
@@ -122,18 +101,15 @@ def save_images(images: list[tuple[str, Image.Image]], output_dir: Path) -> None
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, help="Optional MHA/NIfTI volume used for the image galleries.")
+    parser.add_argument("--input", type=Path, required=True, help="MHA/NIfTI volume the galleries are cut from.")
     parser.add_argument("--slice-index", type=int, help="Axial slice index; defaults to the middle slice.")
     parser.add_argument("--transforms-dir", type=Path, default=TRANSFORMS_DIR)
     parser.add_argument("--augmentations-dir", type=Path, default=AUGMENTATIONS_DIR)
     args = parser.parse_args()
 
-    source = load_medical_slice(args.input, args.slice_index) if args.input else make_phantom()
-    is_medical_input = args.input is not None
-
-    clip_min, clip_max = (-1000.0, 100.0) if is_medical_input else (-0.75, 0.15)
-    source_window = (-1000.0, 1000.0) if is_medical_input else (-1.2, 1.25)
-    clipped = Clip(min_value=clip_min, max_value=clip_max)("IMAGE", source.clone(), Attribute())
+    source = load_medical_slice(args.input, args.slice_index)
+    source_window = (-1000.0, 1000.0)
+    clipped = Clip(min_value=-1000.0, max_value=100.0)("IMAGE", source.clone(), Attribute())
     normalized = Normalize(min_value=-1, max_value=1, inverse=True)("IMAGE", clipped.clone(), Attribute())
     standardized = Standardize(inverse=True)("PHANTOM", source.clone(), Attribute())
 

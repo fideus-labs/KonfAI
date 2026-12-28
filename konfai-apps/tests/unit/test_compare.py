@@ -119,8 +119,10 @@ def test_the_grid_counts(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> 
 
 def test_the_command_exits_with_its_verdict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     theirs, far = _write(tmp_path, "theirs", _labels()), _write(tmp_path, "far", np.roll(_labels(), 1, 1))
-    for ours, code in ((theirs, 0), (far, 1)):
-        monkeypatch.setattr("sys.argv", ["konfai-apps", "compare", str(ours), str(theirs)])
+    link = tmp_path / "link.mha"  # as the Hugging Face cache holds it: the file's own name says no format
+    link.symlink_to(theirs.rename(tmp_path / "18b49fa974d5"))
+    for ours, code in ((link, 0), (far, 1)):
+        monkeypatch.setattr("sys.argv", ["konfai-apps", "compare", str(ours), str(link)])
         with pytest.raises(SystemExit) as end:
             main_apps()
         assert end.value.code == code

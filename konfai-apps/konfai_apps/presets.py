@@ -67,7 +67,7 @@ def split_preset(app_id: str) -> tuple[str, str | None]:
     if not base or not PRESET_NAME.fullmatch(name):
         raise AppRepositoryError(
             f"'{app_id}' names no preset: '{name}' is not a preset name.",
-            "Name one as APP#PRESET, the preset in letters, digits, '_' and '-' (ConvexAdam#composite).",
+            "Name one as APP#PRESET, the preset in letters, digits, '_' and '-' (MyApp#fast).",
         )
     return base + bar + token, name
 
@@ -123,15 +123,10 @@ def _read_json_object(path: Path) -> dict[str, Any]:
     return data
 
 
-def load_presets_file(path: Path) -> dict[str, Preset]:
-    """A user's presets file, ``{}`` when there is none."""
-    return read_presets(_read_json_object(path), str(path))
-
-
 def merge_presets(published: dict[str, Preset], own_file: Path | None, app_name: str) -> dict[str, Preset]:
     """The ``published`` presets of app ``app_name`` with the user's own from ``own_file`` (none when None). A name in
     both is refused: a preset of one's own never hides a published one."""
-    own = load_presets_file(own_file) if own_file else {}
+    own = read_presets(_read_json_object(own_file), str(own_file)) if own_file else {}
     if clash := sorted(set(own) & set(published)):
         raise AppRepositoryError(
             f"{own_file} has preset(s) {', '.join(map(repr, clash))}, which app '{app_name}' publishes too.",

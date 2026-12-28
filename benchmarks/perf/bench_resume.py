@@ -24,9 +24,8 @@ it wrote, the epoch count doubled. Both commands' ``[KonfAI] startup`` clock (th
 its own phase) and their ``[KonfAI] epoch`` lines are parsed. A resume counts only when it exits 0,
 runs exactly the epochs the checkpoint left, writes a checkpoint and prints a finite loss.
 
-The two walls, the resumed epoch's and the peak are the metrics compared to a baseline. The startup
-clock prints to a tenth of a second and only past one second, the size of what it reads here: its
-phases are in ``startup``.
+The startup clock prints to a tenth of a second and only past one second, the size of what it reads here:
+its phases are in ``startup``.
 """
 
 from __future__ import annotations

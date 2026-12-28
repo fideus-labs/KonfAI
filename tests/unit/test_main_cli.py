@@ -18,6 +18,8 @@
 """Tests for the ``konfai`` CLI (``konfai.main``): subcommand dispatch and the
 CLI-facing parameter contract of the backend entry points."""
 
+import gc
+import importlib.metadata
 import inspect
 import subprocess
 import sys
@@ -32,6 +34,7 @@ import konfai.trainer as trainer_module
 import konfai.transformer as transformer_module
 import konfai.utils.runtime.distributed as rt_dist
 import pytest
+from konfai.utils import _command_imports
 
 
 def test_konfai_help_exits_zero(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -43,25 +46,37 @@ def test_konfai_help_exits_zero(monkeypatch: pytest.MonkeyPatch) -> None:
     assert exc_info.value.code == 0
 
 
-def test_the_version_is_looked_up_only_when_asked_for(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
-    """``importlib.metadata.version`` scans the installed distributions; every other invocation
-    builds the parser without paying for it."""
-    import importlib.metadata
+def test_a_command_collects_garbage_among_its_own_objects_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    frozen = gc.get_freeze_count()
+    with _command_imports():  # a script that has loaded KonfAI calls the command: its objects are left alone
+        assert gc.isenabled()
+    assert gc.get_freeze_count() == frozen
+    monkeypatch.delitem(sys.modules, "konfai.utils.runtime")
+    try:
+        with _command_imports():
+            assert not gc.isenabled()
+        assert gc.isenabled() and gc.get_freeze_count() > frozen
+    finally:
+        gc.unfreeze()
 
-    looked_up: list[str] = []
-    real_version = importlib.metadata.version
-    monkeypatch.setattr(importlib.metadata, "version", lambda name: looked_up.append(name) or real_version(name))
 
-    monkeypatch.setattr(sys, "argv", ["konfai", "TRAIN", "--no-such-flag"])
-    with pytest.raises(SystemExit):
-        main_module.main()
-    assert looked_up == []
-
+def test_the_version_is_printed(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(sys, "argv", ["konfai", "--version"])
     with pytest.raises(SystemExit) as exited:
         main_module.main()
-    assert exited.value.code == 0 and looked_up == ["konfai"]
-    assert capsys.readouterr().out.strip() == real_version("konfai")
+    assert exited.value.code == 0
+    assert capsys.readouterr().out.strip() == importlib.metadata.version("konfai")
+
+
+@pytest.mark.parametrize("option", [["--checkpoints_dir", "Out"], ["--checkpoints_dir=Out"]])
+def test_an_option_written_with_an_underscore_is_refused_by_its_one_spelling(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], option: list[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["konfai", "TRAIN", *option])
+    with pytest.raises(SystemExit) as exited:
+        main_module.main()
+    assert exited.value.code == 2
+    assert "'--checkpoints_dir': it is written '--checkpoints-dir'" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -378,13 +393,13 @@ def test_predict_evaluate_expose_tensorboard_param():
 @pytest.mark.parametrize(
     ("kind", "member"),
     [
-        ("transforms", "Resample"),
-        ("augmentations", "Flip"),
-        ("criteria", "Dice"),
-        ("reductions", "Median"),
-        ("schedulers", "CosineAnnealing"),
-        ("models", "default|UNet.yml"),
-        ("blocks", "Conv"),
+        ("transform", "Resample"),
+        ("augmentation", "Flip"),
+        ("criterion", "Dice"),
+        ("reduction", "Median"),
+        ("scheduler", "CosineAnnealing"),
+        ("model", "default|UNet.yml"),
+        ("block", "Conv"),
     ],
 )
 def test_konfai_list_prints_each_component_family(
@@ -399,13 +414,15 @@ def test_konfai_list_prints_each_component_family(
     assert any(line.split()[0] == member for line in lines)
 
 
-def test_konfai_list_refuses_an_unknown_kind(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(sys, "argv", ["konfai", "list", "optimizers"])
+@pytest.mark.parametrize("kind", ["optimizer", "transforms", "loss"])
+def test_konfai_list_refuses_a_name_that_is_no_kind(monkeypatch: pytest.MonkeyPatch, capsys, kind: str) -> None:
+    monkeypatch.setattr(sys, "argv", ["konfai", "list", kind])
 
     with pytest.raises(SystemExit) as exc_info:
         main_module.main()
 
     assert exc_info.value.code == 2  # an argparse choices error, before anything heavy loads
+    assert "transform, augmentation, criterion" in capsys.readouterr().err.replace("'", "")
 
 
 @pytest.mark.parametrize("argv", [["TRAIN"], ["TRAIN", "--init"]])
@@ -575,6 +592,19 @@ def test_init_in_an_empty_folder_writes_the_configuration_and_succeeds(tmp_path:
     assert "--init reads no data" in init.stdout
     (written,) = tmp_path.glob("*.yml")
     assert "dataset_filenames" in written.read_text(encoding="utf-8")
+
+
+def test_init_writes_the_defaults_of_an_augmentation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A run binds the augmentations after it read the dataset: --init stopped before, and left their defaults out."""
+    config = tmp_path / "Config.yml"
+    config.write_text(
+        "Trainer:\n  Dataset:\n    augmentations:\n      A:\n        data_augmentations:\n"
+        "          Flip: {f_prob: [0, 0.5, 0.5]}\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["konfai", "TRAIN", "--init"])
+    main_module.main()
+    assert "vector_field: false" in config.read_text()
 
 
 def test_check_lists_every_mistake_and_leaves_the_config_as_written(

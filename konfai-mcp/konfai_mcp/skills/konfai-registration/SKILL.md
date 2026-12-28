@@ -17,7 +17,7 @@ preset and change it only where a measurement says so. Tool names are bare here;
 
 ## The loop
 
-1. **Look at the pair.** Modalities, voxel sizes, fields of view, how far apart the images start, and what exists
+1. **Look at the pair.** Modalities, pixel sizes, fields of view, how far apart the images start, and what exists
    to measure with: segmentations of both images, landmarks, or the same modality on both sides.
    `preview_volume(path)` shows one slice of each.
 2. **Pick a preset** from the table below. `describe_app(ref)` lists an app's `presets` with what each one does.
@@ -72,7 +72,7 @@ The three apps are `VBoussot/ImpactReg:Elastix`, `VBoussot/ImpactReg:FireANTs` a
 - `fixed_images` and `moving_images`: mean absolute error, meaningful for the same modality only.
 
 Pass the **original** moving data: the tool applies the transform itself. Every list holds one path per pair, in
-the same order. A deformable result also reports the fraction of folded voxels: a field that folds is not
+the same order. A deformable result also reports the fraction of folded pixels: a field that folds is not
 anatomically possible, whatever its Dice. The finished job's `outputs.evaluation_summary` holds the aggregates.
 
 For a visual check of where a registration fails, follow the `konfai-scout` skill

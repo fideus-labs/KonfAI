@@ -174,6 +174,53 @@ def test_plan_transform_is_covered_by_that_guard(
     assert leftovers and not leftovers[0].exists()
 
 
+def _transform_into_one_h5(tmp_path: Path) -> Path:
+    """A Transform.yml that copies the CT group of a small dataset into one h5 file."""
+    pytest.importorskip("SimpleITK")
+    from mcp_test_helpers import create_segmentation_dataset
+
+    create_segmentation_dataset(tmp_path / "source")
+    config_path = tmp_path / "Transform.yml"
+    config_path.write_text(
+        "Transformer:\n  name: TEST\n  Dataset:\n    dataset_filenames:\n"
+        f"      - {tmp_path / 'source'}:mha\n"
+        "    groups_src:\n      CT:\n        groups_dest:\n          CT_out:\n            transforms:\n"
+        f"              Write:\n                dataset: {tmp_path / 'out'}:h5\n",
+        encoding="utf-8",
+    )
+    return config_path
+
+
+def test_a_transform_plan_refuses_what_the_launch_refuses(tmp_path: Path) -> None:
+    """Two ranks would write into one h5 file: the launch refuses it, and so does its plan."""
+    from konfai.utils.errors import TransformerError
+
+    config_path = _transform_into_one_h5(tmp_path)
+
+    with pytest.raises(TransformerError, match="single-file store"):
+        runner.plan_transform_api(workspace_dir=str(tmp_path), config=str(config_path), ranks=2)
+
+
+def test_checking_a_transform_opens_no_write_on_its_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The setup of a transform is its plan, which opens a write on the author's destination: a check does not."""
+    from konfai.utils.dataset import Dataset
+
+    config_path = _transform_into_one_h5(tmp_path)
+    monkeypatch.setattr(Dataset, "open_data_stream", lambda *_: pytest.fail("the check opened a write"))
+
+    payload = runner.validate_workflow_api(
+        workflow="transform",
+        level="setup",
+        workspace_dir=str(tmp_path),
+        config=str(config_path),
+        validate_root=str(tmp_path / "validate"),
+    )
+
+    assert payload["ok"] is True, payload
+
+
 def test_run_transform_checks_the_inputs_of_the_config_file_it_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_mcp_server: Callable[[], ModuleType]
 ) -> None:

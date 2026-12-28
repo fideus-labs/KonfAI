@@ -19,9 +19,11 @@
 import pytest
 import torch
 from konfai.network.blocks import (
+    BlockConfig,
     ClipNormalize,
     LatentDistribution,
     MultiHeadSelfAttention,
+    ResBlock,
     ResNetBasicBlock,
     Select,
     Unsqueeze,
@@ -37,6 +39,11 @@ def test_vae_latent_uses_gaussian_noise():
     z = layer(mu, log_std)  # == epsilon
     assert abs(float(z.mean())) < 0.05, "mean should be ~0"
     assert abs(float(z.std()) - 1.0) < 0.05, "std should be ~1 (Gaussian), not ~0.29 (uniform)"
+
+
+def test_a_strided_residual_block_of_equal_channels_strides_its_skip_too():
+    block = ResBlock(8, 8, [BlockConfig(stride=2), BlockConfig()], dim=3)
+    assert block(torch.randn(1, 8, 8, 8, 8)).shape == (1, 8, 4, 4, 4)
 
 
 def test_unsqueeze_forward_accepts_tensor():

@@ -17,7 +17,7 @@
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-38b3cc?style=flat-square" alt="Python 3.11+"></a>
   <a href="https://github.com/fideus-labs/KonfAI/actions/workflows/konfai_ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/fideus-labs/KonfAI/konfai_ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <a href="https://konfai.readthedocs.io/en/latest/"><img src="https://img.shields.io/readthedocs/konfai?style=flat-square&label=Docs" alt="Documentation"></a>
-  <a href="https://huggingface.co/models?library=konfai"><img src="https://img.shields.io/badge/Hugging%20Face-21%20apps-e0a64a?style=flat-square&logo=huggingface&logoColor=white" alt="21 apps on Hugging Face"></a>
+  <a href="https://huggingface.co/models?library=konfai"><img src="https://img.shields.io/badge/Hugging%20Face-90%20apps-e0a64a?style=flat-square&logo=huggingface&logoColor=white" alt="90 apps on Hugging Face"></a>
   <a href="https://www.arxiv.org/abs/2508.09823"><img src="https://img.shields.io/badge/arXiv-2508.09823-ee7f72?style=flat-square" alt="arXiv 2508.09823"></a>
   <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-8b7cf6?style=flat-square" alt="Apache-2.0"></a>
 </p>
@@ -95,7 +95,7 @@ pip install "konfai[imaging]" konfai-apps
 konfai-apps infer VBoussot/TotalSegmentator-KonfAI:total -i ct.nii.gz -o Output/ --gpu 0
 ```
 
-The weights come from Hugging Face on the first run. 21 apps are published in six repositories, and every one
+The weights come from Hugging Face on the first run. 90 apps are published in ten repositories, and every one
 takes the same commands (`infer`, `eval`,
 `uncertainty`, `fine-tune`), from a terminal, from Python, from a server or from 3D Slicer.
 
@@ -105,12 +105,14 @@ takes the same commands (`infer`, `eval`,
 
 | App | What it does |
 | --- | --- |
-| [**TotalSegmentator-KonfAI**](https://huggingface.co/VBoussot/TotalSegmentator-KonfAI) | The TotalSegmentator models: 117 structures on CT, 50 on MRI. Up to 3.9× faster than the original, with up to 4.8× less memory |
+| [**TotalSegmentator-KonfAI**](https://huggingface.co/VBoussot/TotalSegmentator-KonfAI) | The TotalSegmentator models: 117 structures on CT, 50 on MRI. 4.4× faster than the original on a standard CT, with 12× less memory |
 | [**MRSegmentator-KonfAI**](https://huggingface.co/VBoussot/MRSegmentator-KonfAI) | 40 structures on an MR or a CT, a five-fold ensemble |
 | [**DentalSegmentator-KonfAI**](https://huggingface.co/VBoussot/DentalSegmentator-KonfAI) | Jaws, teeth and mandibular canal of a CT or a CBCT |
 | [**IMPACT-Seg**](https://huggingface.co/HCedric/IMPACTSeg) | 126 structures on CT, CBCT and MRI, with one network |
 | [**IMPACT-Synth**](https://huggingface.co/VBoussot/ImpactSynth) | A synthetic CT from an MR or a CBCT |
-| [**IMPACT-Reg**](https://huggingface.co/VBoussot/ImpactReg) | Aligns two scans of any modality: 12 presets over elastix with IMPACT, ConvexAdam and FireANTs |
+| [**IMPACT-Reg**](https://huggingface.co/VBoussot/ImpactReg) | Aligns two scans of any modality: 11 presets over elastix with IMPACT, ConvexAdam and FireANTs |
+| [**IMPACT-Seg-Lesion**](https://huggingface.co/HCedric/IMPACT-Seg-Lesion) | One lesion of a CT, an MR or a PET, from clicks or a box |
+| **FidOpt baselines** | 68 published methods, ported to run in KonfAI: [segmentation](https://huggingface.co/fideus-labs/fidopt-segmentation), [registration](https://huggingface.co/fideus-labs/fidopt-registration) and [synthesis](https://huggingface.co/fideus-labs/fidopt-synthesis) |
 
 In 3D Slicer, [SlicerKonfAI](https://github.com/vboussot/SlicerKonfAI) runs every app on the volumes of a scene,
 and [SlicerImpactReg](https://github.com/vboussot/SlicerImpactReg) the registration presets. A model you trained
@@ -236,7 +238,7 @@ from a conversation too: a chat in KonfAI Studio, or your own AI assistant throu
   </tr>
   <tr>
     <td><strong>3D Slicer</strong>: the published apps and the registration presets, on the volumes of a scene.</td>
-    <td><strong>KonfAI Edge</strong> (coming): the same apps in a browser tab, on your GPU, with no server.</td>
+    <td><strong>KonfAI Edge</strong>: the same apps in a browser tab, on your GPU, with no server.</td>
   </tr>
 </table>
 
@@ -248,11 +250,11 @@ from a conversation too: a chat in KonfAI Studio, or your own AI assistant throu
 | **KonfAI MCP** | The whole loop as tools for Claude Code, Codex or any MCP client | `pip install konfai-mcp` |
 | **KonfAI Scout** | Visual inspection of one result, with located defects and their measurements | `pip install konfai-scout` |
 | **FidOpt** | The open benchmark: public datasets, the same rules for every method | [fidopt.io](https://fidopt.io/) |
-| **KonfAI Edge** | The same apps in a browser tab, on your GPU, with no server | coming |
+| **KonfAI Edge** | The same apps in a browser tab, on your GPU, with no server | [open an app](https://fideus-labs.github.io/KonfAI/apps.html) |
 | **FidLab** | An agent that improves a method round after round, scored by FidOpt | coming |
 
-**Reproducible methods today, autonomous discovery next.** KonfAI, its apps, Studio, MCP, Scout and FidOpt are
-here today. Edge and FidLab are coming.
+**Reproducible methods today, autonomous discovery next.** KonfAI, its apps, Studio, MCP, Scout, Edge and
+FidOpt are here today. FidLab is coming.
 
 ## Research, from craft to scale
 
@@ -261,7 +263,7 @@ that one dataset. The tools around KonfAI take each of the three to scale:
 
 | By hand | At scale |
 | --- | --- |
-| A benchmark of your own | [**FidOpt**](https://fidopt.io/): 415 public datasets, the same for every method |
+| A benchmark of your own | [**FidOpt**](https://fidopt.io/): 355 public datasets, the same for every method |
 | Metrics of your own | One scoring per task, the same for every method and every case (TRE, Dice, HD95 and folding for a registration) |
 | Settings tuned to one dataset | [**FidLab**](https://fideus-labs.github.io/KonfAI/fidlab.html) (coming): an agent searches across datasets, and a gain counts only if it beats a rerun |
 
@@ -280,13 +282,13 @@ metrics do not.
       <sub><a href="https://github.com/vboussot/Synthrad2025_Task_1">SynthRAD2025 Task 1</a> · <a href="https://github.com/vboussot/Synthrad2025_Task_2">Task 2</a> · <a href="https://github.com/vboussot/CurvasPDACVI">CURVAS PDACVI</a> · <a href="https://github.com/vboussot/TrackRAD2025">TrackRAD2025</a> · <a href="https://github.com/vboussot/Panther">PANTHER</a> · <a href="https://github.com/vboussot/CURVAS">CURVAS</a></sub>
     </td>
     <td width="33%" align="center" valign="top">
-      <h2>3.9×</h2>
-      faster than the original TotalSegmentator, with up to 4.8× less host memory<br>
+      <h2>4.4×</h2>
+      faster than the original TotalSegmentator on a standard CT, with 12× less host memory<br>
       <sub><a href="https://github.com/fideus-labs/KonfAI/tree/main/apps/totalsegmentator">the measurements</a></sub>
     </td>
     <td width="33%" align="center" valign="top">
-      <h2>21</h2>
-      published apps, from six repositories, that run with the same four commands<br>
+      <h2>90</h2>
+      published apps, from ten repositories, that run with the same four commands<br>
       <sub><a href="https://huggingface.co/models?library=konfai">on Hugging Face</a></sub>
     </td>
   </tr>

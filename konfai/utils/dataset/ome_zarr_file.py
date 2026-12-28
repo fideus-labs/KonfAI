@@ -58,6 +58,9 @@ from konfai.utils.utils import (
     STORE_FORMS,
 )
 
+#: The rows a chunk takes of a volume written one row at a time: a chunk a row would be a file a row.
+_CHUNK_LEAST_ROWS = 8
+
 
 def _store_chunks(shape: list[int], region_shape: list[int] | None, dtype: Any) -> tuple[int, ...] | None:
     """Chunks a store should use, given the region shape its writer declared.
@@ -65,20 +68,28 @@ def _store_chunks(shape: list[int], region_shape: list[int] | None, dtype: Any) 
     A region that fits ``CHUNK_TARGET_BYTES`` is taken as it stands; one that does not is cut on
     every axis longer than ``CHUNK_SPATIAL_TILE``. A covered axis may be cut anywhere; a partial one
     only into a divisor of the region, since a writer advancing in blocks of its declared size starts
-    every block at a multiple of it. ``None`` when the writer declared nothing.
+    every block at a multiple of it. The channels are cut last, to what the target leaves them.
+    ``None`` when the writer declared nothing.
     """
     from konfai.utils.ome_zarr import CHUNK_SPATIAL_TILE, CHUNK_TARGET_BYTES
 
     if region_shape is None or len(region_shape) != len(shape):
         return None
-    chunk = [max(1, min(int(region), int(extent))) for region, extent in zip(region_shape, shape, strict=True)]
+    region = [region_shape[0], *(_CHUNK_LEAST_ROWS if extent == 1 else extent for extent in region_shape[1:])]
+    chunk = [max(1, min(int(part), int(extent))) for part, extent in zip(region, shape, strict=True)]
     itemsize = max(1, np.dtype(dtype).itemsize)
     if int(np.prod(chunk, dtype=np.int64)) * itemsize <= CHUNK_TARGET_BYTES:
         return tuple(chunk)
-    return tuple(
-        min(extent, CHUNK_SPATIAL_TILE) if extent >= int(shape[axis]) else _divisor_tile(extent, CHUNK_SPATIAL_TILE)
-        for axis, extent in enumerate(chunk)
-    )
+
+    def cut(axis: int, cap: int) -> int:
+        return min(chunk[axis], cap) if chunk[axis] >= int(shape[axis]) else _divisor_tile(chunk[axis], cap)
+
+    spatial = [cut(axis, CHUNK_SPATIAL_TILE) for axis in range(1, len(chunk))]
+    channels = min(chunk[0], max(1, CHUNK_TARGET_BYTES // (int(np.prod(spatial, dtype=np.int64)) * itemsize)))
+    # A member's channels are cut into a divisor of them, however small: 127 of them have no other than one.
+    while chunk[0] < int(shape[0]) and chunk[0] % channels:
+        channels -= 1
+    return (channels, *spatial)
 
 
 def _divisor_tile(extent: int, cap: int) -> int:
@@ -134,7 +145,7 @@ class _OmeZarrDataStream(DataStream):
             append_ome_zarr_levels(self._store_path, self._scale_factors, downsample_method=self._downsample_method)
             self._array = None
         publish(self._store_path, self._final_path)
-        # The reader memoises loaded stores by path, and this path now holds another store.
+        # The reader memoizes loaded stores by path, and this path now holds another store.
         clear_ome_zarr_cache(self._final_path)
         _forget_resolved_paths()
 
@@ -157,7 +168,7 @@ class OmeZarrFile(AbstractFile):
     @classmethod
     def can_stream(cls, file_format: str, attributes: Attribute) -> bool:
         del file_format, attributes
-        return True  # zarr chunks materialise as regions land
+        return True  # zarr chunks materialize as regions land
 
     def __init__(
         self,
@@ -172,12 +183,6 @@ class OmeZarrFile(AbstractFile):
         self.level = level
         self.scale_factors = scale_factors or None
         self.downsample_method = downsample_method
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, value, traceback):
-        return None
 
     def _path(self, name: str, *, writing: bool = False) -> str:
         """Where entry ``name``'s store sits, as text (a remote one is a URI). Resolved once per
@@ -228,10 +233,6 @@ class OmeZarrFile(AbstractFile):
                 return uri.join(directory, entry)
         return None
 
-    @staticmethod
-    def _attributes(metadata: dict[str, Any]) -> Attribute:
-        return ome_zarr_attributes(metadata)
-
     def _affine_entry(self, path: str, name: str) -> tuple[np.ndarray, Attribute] | None:
         """An affine store as the entry ``read_transform`` decodes: the leaves' parameters and type keys, as an
         ITK transform file of a linear transform reads. None for an image or a field."""
@@ -261,7 +262,7 @@ class OmeZarrFile(AbstractFile):
         if (affine := self._affine_entry(path, name)) is not None:
             return affine  # a matrix has no region: the whole entry, whatever the slices
         data, metadata = read_ome_zarr_data_slice(path, slices, level=self.level)
-        attributes = self._attributes(metadata)
+        attributes = ome_zarr_attributes(metadata)
         shape = metadata["shape"]
         normalized = tuple(slice(*item.indices(size)) for item, size in zip(slices, shape, strict=True))
         origin, spacing = region_geometry(
@@ -343,9 +344,11 @@ class OmeZarrFile(AbstractFile):
         except BaseException:
             shutil.rmtree(staging, ignore_errors=True)
             raise
-        # The reader memoises decoded chunks by path, and this path now holds another store.
+        # The reader memoizes decoded chunks by path, and this path now holds another store.
         clear_ome_zarr_cache(final)
         _forget_resolved_paths()
+        if self.resolved_paths:  # a manifest's answer for this entry names another store now
+            self.resolved_paths.pop(f"{self.filename}{name}", None)
         with contextlib.suppress(Exception):
             _retire_dead_debris(final)  # housekeeping: it cannot fail the write
 
@@ -417,13 +420,9 @@ class OmeZarrFile(AbstractFile):
         if (affine := self._affine_entry(self._path(name), name)) is not None:
             return [int(extent) for extent in affine[0].shape], affine[1]
         metadata = get_ome_zarr_info(self._path(name), level=self.level)
-        axes = [str(axis).lower() for axis in metadata["axes"]]
-        axis_sizes = dict(zip(axes, metadata["shape"], strict=True))
-        shape = [axis_sizes.get("c", 1), *[axis_sizes[axis] for axis in ("z", "y", "x") if axis in axis_sizes]]
-        metadata["shape"] = shape
-        attributes = self._attributes(metadata)
+        attributes = ome_zarr_attributes(metadata)
         # Marked on the headers path, the once-per-case call, so a field stays a field on the
         # streamed read too.
         if is_displacement_field(self._path(name)):
             attributes[DISPLACEMENT_FIELD_ATTRIBUTE] = "true"
-        return shape, attributes
+        return metadata["canonical_shape"], attributes

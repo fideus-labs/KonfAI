@@ -28,8 +28,14 @@ from konfai import RemoteServer
 
 @pytest.mark.parametrize(
     "server",
-    [None, RemoteServer("gpu-box", 9000, "secret"), RemoteServer("gpu-box", 9000, None)],
-    ids=["local", "remote", "remote without a token"],
+    [
+        None,
+        RemoteServer("gpu-box", 9000, "secret"),
+        RemoteServer("gpu-box", 9000, None),
+        RemoteServer("gpu-box", 9000, None, https=True),
+        RemoteServer("gpu-box", 9000, None, ca_cert="server.pem"),
+    ],
+    ids=["local", "remote", "remote without a token", "remote over https", "remote of its own certificate"],
 )
 def test_a_preset_pass_runs_where_the_app_was_told(tmp_path: Path, monkeypatch, write_preset_output, server) -> None:
     captured: list[tuple[list[str], dict[str, str]]] = []
@@ -40,6 +46,7 @@ def test_a_preset_pass_runs_where_the_app_was_told(tmp_path: Path, monkeypatch, 
 
     monkeypatch.setattr("impact_reg_konfai.impact_reg.subprocess.run", fake_run)
     monkeypatch.setenv("KONFAI_API_TOKEN", "inherited")
+    monkeypatch.setenv("KONFAI_API_CA_CERT", "inherited.pem")
     work = tmp_path / "work"
     work.mkdir()
 
@@ -54,3 +61,6 @@ def test_a_preset_pass_runs_where_the_app_was_told(tmp_path: Path, monkeypatch, 
         at = command.index("--host")
         assert command[at : at + 4] == ["--host", "gpu-box", "--port", "9000"]
         assert "secret" not in command and env.get("KONFAI_API_TOKEN") == server.token
+        assert "KONFAI_API_CA_CERT" not in env
+        assert ("--https" in command) == server.https
+        assert (command[command.index("--ca-cert") + 1] if "--ca-cert" in command else None) == server.ca_cert

@@ -32,7 +32,7 @@ except ImportError:
 from konfai.utils.dataset.abstract import AbstractFile
 from konfai.utils.dataset.attribute import Attribute, image_to_data
 from konfai.utils.dataset.staging import is_staging_entry
-from konfai.utils.errors import DatasetManagerError
+from konfai.utils.errors import CaseReadError, DatasetManagerError
 
 
 class DicomFile(AbstractFile):
@@ -40,17 +40,11 @@ class DicomFile(AbstractFile):
 
     concurrent_write_safe = False  # a series shares its directory and info memo across entries
     lists_case_entries = True  # a case is a directory of series this backend enumerates
-    read_errors = (OSError, RuntimeError)  # SimpleITK's series reader
+    read_errors = (OSError, RuntimeError, CaseReadError)  # pydicom, and a slice it cannot decode
 
     def __init__(self, filename: str, read: bool) -> None:
         self.filename = filename if filename.endswith("/") else f"{filename}/"
         self.read = read
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, exc_type, value, traceback):
-        return None
 
     def _path(self, name: str) -> Path:
         return Path(self.filename) / name
@@ -67,15 +61,11 @@ class DicomFile(AbstractFile):
     def file_to_data(self, group: str, name: str) -> tuple[np.ndarray, Attribute]:
         from konfai.utils.dicom import _decode_cached_planes, get_dicom_info
 
-        # Off the memoised header read; no plane is cached, since a whole read touches each once.
+        # Off the memoized header read; no plane is cached, since a whole read touches each once.
         info = get_dicom_info(self._path(name))
         whole = (slice(None), slice(None))
         data = _decode_cached_planes(info["sorted_files"], whole, apply_rescale=True, keep=False)[np.newaxis]
-        attributes = Attribute()
-        attributes["Origin"] = np.asarray(info["origin"])
-        attributes["Spacing"] = np.asarray(info["spacing"])
-        attributes["Direction"] = np.asarray(info["direction"])
-        return data, attributes
+        return data, self._attributes(info)
 
     def bounded_region_reads(self, name: str) -> bool:
         del name
@@ -92,7 +82,7 @@ class DicomFile(AbstractFile):
         from konfai.utils.dicom import get_dicom_info, read_dicom_series_slice
 
         path = self._path(name)
-        info = dict(get_dicom_info(path))  # copy: get_dicom_info is memoised
+        info = dict(get_dicom_info(path))  # copy: get_dicom_info is memoized
         data, origin, spacing, direction = read_dicom_series_slice(
             path, slices, series_uid=info["series_uid"], info=info
         )
@@ -148,10 +138,13 @@ class DicomFile(AbstractFile):
         )
 
     def is_exist(self, group: str, name: str | None = None) -> bool:
-        from konfai.utils.dicom import get_dicom_info
+        from konfai.utils.dicom import _require_pydicom, get_dicom_info
 
+        path = self._path(f"{group}/{name}" if name else group)
+        if path.is_dir():
+            _require_pydicom()  # said as such: caught below, it would read as a group that is not there
         try:
-            get_dicom_info(self._path(f"{group}/{name}" if name else group))
+            get_dicom_info(path)
             return True
         except DatasetManagerError:
             return False

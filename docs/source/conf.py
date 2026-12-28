@@ -88,11 +88,6 @@ html_theme_options = {
                 {"title": "Register two images", "url": "usage/registration", "summary": "IMPACT-Reg presets"},
                 {"title": "Large images", "url": "usage/large-images", "summary": "Volumes larger than memory"},
                 {"title": "Package an app", "url": "usage/packaging-apps", "summary": "Ship a trained model"},
-                {
-                    "title": "Run without Python",
-                    "url": "usage/portable",
-                    "summary": "A config compiled for KonfAI Edge",
-                },
             ],
         },
         {

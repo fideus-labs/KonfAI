@@ -16,7 +16,9 @@ import time
 import urllib.request
 from pathlib import Path
 
-from .base import ProviderError, free_port
+from konfai.utils.runtime.distributed import find_free_port
+
+from .base import ProviderError
 
 ADAPTER = "Qwen3.5-9B"  # the folder of the repository holding the adapter and the chat template it was trained with
 BASE = ("Qwen/Qwen3.5-9B", "c202236235762e1c871ad0ccb60c8ee5ba337b9a")  # the model under it, as it was trained on
@@ -64,7 +66,7 @@ def served(repository: str) -> str:
             "Scout's own model is fetched from Hugging Face: pip install 'konfai-scout[scout]'"
         ) from error
     adapter = Path(snapshot_download(repository, allow_patterns=[f"{ADAPTER}/*"])) / ADAPTER
-    port = free_port()
+    port = find_free_port()
     log = tempfile.NamedTemporaryFile("w", prefix="konfai-scout-vllm-", suffix=".log", delete=False)
     print("[Scout] Starting Scout's own model: minutes, and the download of Qwen3.5-9B (19 GB) once.", flush=True)
     server = subprocess.Popen(  # nosec B603 B607

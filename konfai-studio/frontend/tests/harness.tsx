@@ -14,13 +14,14 @@ import { useJson } from "../src/useJson";
 import "../src/styles.css";
 
 const Viewer = lazy(() => import("../src/Viewer"));
-// The last NiiVue instance attached, for a test that reads its crosshair.
+// The last NiiVue instance attached, for a test that reads its crosshair, and all of them.
+(window as any).__views = [];
 const attach = Niivue.prototype.attachToCanvas;
 Niivue.prototype.attachToCanvas = function (...args) {
   (window as any).__nv = this;
+  (window as any).__views.push(this);
   return attach.apply(this, args);
 };
-const Deploy = lazy(() => import("../src/Deploy"));
 const FidLab = lazy(() => import("../src/FidLab"));
 
 function FolderPicker() {
@@ -61,7 +62,7 @@ function JsonProbe({ url }: { url: string }) {
 
 function StreamProbe({ session }: { session: string }) {
   const stream = useJobStream(session, 0);
-  return <pre id="stream">{JSON.stringify({ status: stream.status, run: stream.run, lines: stream.lines.length })}</pre>;
+  return <pre id="stream">{JSON.stringify({ status: stream.status, run: stream.run, lines: stream.lines.length, runs: stream.runs.map((r) => r.run) })}</pre>;
 }
 
 const components: Record<string, (props: any) => React.ReactElement> = {
@@ -77,7 +78,6 @@ const components: Record<string, (props: any) => React.ReactElement> = {
     />
   ),
   JsonProbe: (props) => <JsonProbe url={props.url} />,
-  Deploy: (props) => <Suspense><Deploy app={{ ref: props.ref }} onClose={() => undefined} /></Suspense>,
   StreamProbe: (props) => <StreamProbe session={props.session} />,
   FidLab: () => <Suspense><FidLab /></Suspense>,
 };

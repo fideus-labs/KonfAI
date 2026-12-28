@@ -82,6 +82,8 @@ def test_the_patch_mode_is_tile_or_resample() -> None:
         DatasetPatch([0, 0, 0], mode="shrink")
     with pytest.raises(ConfigError):
         DatasetPatch([0, 0, 0], max_voxels=0)
+    with pytest.raises(ConfigError, match="no axis to cut"):  # it was ignored
+        DatasetPatch(None, max_voxels=1000)
 
 
 def test_an_unset_max_voxels_is_the_tighter_of_the_gpu_and_the_host(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -123,6 +125,16 @@ def test_a_label_thinner_than_the_coarse_spacing_survives_the_coarsening() -> No
     assert dilate(_CASE, image, attribute) is image  # an image is not a label map
 
 
+def test_a_case_that_fits_is_not_dilated_by_a_larger_one() -> None:
+    attribute = Attribute(geometry([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]))
+    dilate = CoarseLabelDilate(64)
+    dilate.transform_shape("Volume", "LARGE", [16, 16, 16], attribute)
+    dilate.transform_shape("Volume", "SMALL", [4, 4, 4], attribute)
+    label = torch.zeros(1, 4, 4, 4, dtype=torch.uint8)
+    label[0, 0, 0, 0] = 1
+    assert dilate("SMALL", label, attribute).sum() == 1
+
+
 def test_a_store_of_one_level_is_read_at_it(tmp_path: Path) -> None:
     """A store with one level answers every level with it, and never comes to one too coarse: the search for the
     coarsest level still fine enough looped forever on a store written without a pyramid, past the voxel budget."""
@@ -135,7 +147,8 @@ def test_a_store_of_one_level_is_read_at_it(tmp_path: Path) -> None:
     )
     dataset = Dataset(root, "omezarr")
     fake = SimpleNamespace(
-        dataset=SimpleNamespace(datasets={str(root): dataset}, groups_src={"Volume": {}}), _declared_levels={}
+        dataset=SimpleNamespace(datasets={str(root): dataset}, groups_src={"Volume": {}}, case_names=[_CASE]),
+        _declared_levels={},
     )
     assert not Predictor._read_coarse_levels(fake, 5**3)
     assert dataset.level == 0
@@ -174,9 +187,12 @@ def test_a_store_is_read_from_its_finest_level_still_finer_than_the_target_and_a
     root = tmp_path / "Dataset"
     written = Dataset(root, "omezarr", scale_factors=[2, 2])
     written.write("Volume", _CASE, np.zeros((1, 16, 16, 16), np.float32), geometry([0.0] * 3, [1.0] * 3))
+    # A case the run leaves out has no say: this one fits, and would keep the store at level 0.
+    written.write("Volume", "OTHER", np.zeros((1, 4, 4, 4), np.float32), geometry([0.0] * 3, [1.0] * 3))
     dataset = Dataset(root, "omezarr")
     fake = SimpleNamespace(
-        dataset=SimpleNamespace(datasets={str(root): dataset}, groups_src={"Volume": {}}), _declared_levels={}
+        dataset=SimpleNamespace(datasets={str(root): dataset}, groups_src={"Volume": {}}, case_names=[_CASE]),
+        _declared_levels={},
     )
     natives = Predictor._read_coarse_levels(fake, 16**3)  # fits: level 0
     assert dataset.level == 0 and not natives

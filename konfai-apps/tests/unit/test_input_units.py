@@ -22,6 +22,8 @@ from pathlib import Path
 
 import konfai_apps.app as app_module
 import pytest
+from konfai.utils.dataset.staging import entry_backend
+from konfai.utils.utils import directory_volume_form
 from konfai_apps.errors import AppRepositoryError
 
 KonfAIApp = app_module.KonfAIApp
@@ -51,32 +53,32 @@ def _extensionless_dicom_series(root: Path, name: str, slices: int = 3) -> Path:
     return series
 
 
-def test_directory_volume_suffix_detects_stores_and_series(tmp_path: Path) -> None:
-    assert KonfAIApp._directory_volume_suffix(_zarr_store(tmp_path, "a.ome.zarr")) == ".ome.zarr"
-    assert KonfAIApp._directory_volume_suffix(_zarr_store(tmp_path, "b.zarr")) == ".zarr"
-    assert KonfAIApp._directory_volume_suffix(_zarr_store(tmp_path, "bare", marker=".zattrs")) == ".ome.zarr"
-    assert KonfAIApp._directory_volume_suffix(_dicom_series(tmp_path, "series")) == ""
+def test_directory_volume_form_detects_stores_and_series(tmp_path: Path) -> None:
+    assert directory_volume_form(_zarr_store(tmp_path, "a.ome.zarr")) == ".ome.zarr"
+    assert directory_volume_form(_zarr_store(tmp_path, "b.zarr")) == ".zarr"
+    assert directory_volume_form(_zarr_store(tmp_path, "bare", marker=".zattrs")) == ".ome.zarr"
+    assert directory_volume_form(_dicom_series(tmp_path, "series")) == ""
 
     plain = tmp_path / "plain"
     plain.mkdir()
     (plain / "vol.mha").write_bytes(b"")
-    assert KonfAIApp._directory_volume_suffix(plain) is None
+    assert directory_volume_form(plain) is None
 
     single = tmp_path / "x.mha"
     single.write_bytes(b"")
-    assert KonfAIApp._directory_volume_suffix(single) is None
+    assert directory_volume_form(single) is None
 
 
-def test_directory_volume_suffix_detects_extensionless_dicom_series(tmp_path: Path) -> None:
+def test_directory_volume_form_detects_extensionless_dicom_series(tmp_path: Path) -> None:
     series = _extensionless_dicom_series(tmp_path, "ser")
-    assert KonfAIApp._directory_volume_suffix(series) == ""
+    assert directory_volume_form(series) == ""
     assert KonfAIApp._list_input_units([series]) == [(series, "")]
 
     # A plain directory of non-DICOM files must not be misread as a series.
     plain = tmp_path / "plain"
     plain.mkdir()
     (plain / "vol.mha").write_bytes(b"\x00" * 200)
-    assert KonfAIApp._directory_volume_suffix(plain) is None
+    assert directory_volume_form(plain) is None
 
 
 def test_list_input_units_survives_symlink_loop(tmp_path: Path) -> None:
@@ -171,7 +173,7 @@ def test_an_h5_transform_is_staged_for_the_transform_backend(tmp_path: Path, mon
 
     app = KonfAIApp.__new__(KonfAIApp)
     app._write_inputs_to_dataset([[source / "Transform.h5"]])
-    app._write_gt_to_dataset([[source / "fixed.nii.gz"], [source / "image.h5"]])
+    app._stage_groups([[source / "fixed.nii.gz"], [source / "image.h5"]], "Reference")
     app._write_mask_or_default(None, str(config))
 
     assert (tmp_path / "Dataset_itktransform" / "P000" / "Volume_0.h5").is_symlink()
@@ -224,3 +226,20 @@ def test_a_local_path_given_as_text_is_a_local_path(tmp_path: Path, monkeypatch:
     (tmp_path / "scan.mha").touch()
     monkeypatch.chdir(tmp_path)
     assert KonfAIApp._list_input_units(["scan.mha"]) == [(Path("scan.mha"), ".mha")]
+
+
+@pytest.mark.parametrize("suffix", [".ome-zarr", ".ome_zarr", ".omezarr", ".OME.ZARR", ".Zarr"])
+def test_every_spelling_of_a_store_is_staged_as_one(tmp_path: Path, suffix: str) -> None:
+    assert entry_backend(tmp_path / f"scan{suffix}") == "omezarr"
+
+
+def test_a_root_not_staged_by_konfai_apps_keeps_every_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The refusal says nothing was deleted: the staged Dataset before the user's Dataset_mha is kept too."""
+    monkeypatch.chdir(tmp_path)
+    KonfAIApp._stage_dataset()
+    (tmp_path / "Dataset_mha").mkdir()
+
+    with pytest.raises(AppRepositoryError, match="Nothing was deleted"):
+        KonfAIApp._clear_dataset()
+
+    assert (tmp_path / "Dataset").is_dir() and (tmp_path / "Dataset_mha").is_dir()

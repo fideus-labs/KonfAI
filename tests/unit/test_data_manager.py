@@ -23,6 +23,7 @@ import multiprocessing
 import os
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -52,7 +53,16 @@ from konfai.data.data_manager import (
 from konfai.data.data_manager import samples as samples_module
 from konfai.data.data_manager.samples import _cache_worker_count
 from konfai.data.patching import DatasetManager, DatasetPatch
-from konfai.data.transform import Gradient, Resample, Standardize, TensorCast, Transform, TransformLoader
+from konfai.data.transform import (
+    Clip,
+    Gradient,
+    LocalityKind,
+    Resample,
+    Standardize,
+    TensorCast,
+    Transform,
+    TransformLoader,
+)
 from konfai.utils.clock import restart_startup_clock
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import DatasetManagerError, TransformError
@@ -68,7 +78,7 @@ from torch.utils.data._utils.pin_memory import pin_memory as torch_pin_memory
 
 @pytest.mark.parametrize("state", [State.TRAIN, State.RESUME])
 def test_train_split_equalises_indivisible_shards(monkeypatch: pytest.MonkeyPatch, state: State) -> None:
-    # DDP(static_graph=True) needs every rank to run the same number of backward all-reduces per epoch,
+    # The ranks average their gradients at every step, so each must run the same number per epoch,
     # so shards must be equal length. They are equalised by PADDING (wrapping the shard's own head), not
     # truncating: 7 patches over 3 ranks -> [3, 3, 3]. Every original sample still trains (truncation
     # would permanently drop the tail sample, which _split runs once so no epoch shuffle recovers it).
@@ -382,7 +392,7 @@ def test_subset_and_validation_accept_the_same_selector_spellings(tmp_path: Path
 
     selector = [resolve(s) for s in selector] if isinstance(selector, list) else resolve(selector)
 
-    kept_by_subset = Subset(selector)(list(names), {})
+    kept_by_subset = Subset(selector)(list(names))
     dataset = DataTrain(augmentations=None, validation=selector)
     train_names, validation_names = dataset._split_train_validation_names(list(names))
 
@@ -393,8 +403,8 @@ def test_subset_and_validation_accept_the_same_selector_spellings(tmp_path: Path
 def test_a_negative_slice_end_counts_from_the_end_python_style() -> None:
     # '0:-2' is every case but the last two, not an empty range.
     names = [f"CASE_{index:03d}" for index in range(5)]
-    assert Subset("0:-2")(names, {}) == {"CASE_000", "CASE_001", "CASE_002"}
-    assert Subset("-2:5")(names, {}) == {"CASE_003", "CASE_004"}
+    assert Subset("0:-2")(names) == {"CASE_000", "CASE_001", "CASE_002"}
+    assert Subset("-2:5")(names) == {"CASE_003", "CASE_004"}
 
 
 def _split_by_list(tmp_path: Path, names: list[str], content: str, encoding: str) -> tuple[list[str], list[str]]:
@@ -620,7 +630,6 @@ def test_a_statistic_only_a_pass_can_give_is_measured_once_for_the_run(streaming
     )
     mapping = [(0, copy, patch) for copy in (0, 1) for patch in range(manager.patch.get_size(1))]
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=mapping,
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -663,7 +672,6 @@ def test_a_streamed_case_is_scanned_once_for_the_run_not_once_per_worker(streami
         data_augmentations_list=[],
     )
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=[(0, 0, 0), (0, 0, 1), (0, 0, 2), (0, 0, 3)],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -699,7 +707,6 @@ def test_streaming_tensorcast_persists_source_dtype_for_inverse(streaming_datase
         data_augmentations_list=[],
     )
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=[(0, 0, 1)],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -812,7 +819,6 @@ def test_inline_augmentations_are_loaded_on_demand() -> None:
 
     manager = _make_manager(dataset, augmentations)
     dataset_iter = DatasetIter(
-        rank=0,
         data={"dest": [manager]},
         mapping=[(0, 0, 0), (0, 1, 0), (0, 2, 0)],
         groups_src={"src": Group(groups_dest={"dest": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -852,7 +858,6 @@ def test_dataset_iter_can_skip_augmentation_loading_when_validation_disables_the
 
     manager = _make_manager(dataset, augmentations)
     dataset_iter = DatasetIter(
-        rank=0,
         data={"dest": [manager]},
         mapping=[(0, 0, 0)],
         groups_src={"src": Group(groups_dest={"dest": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -888,8 +893,10 @@ class _DrawCountingAugmentation(DataAugmentation):
 
     def _state_init(self, index: int, shapes: list[list[int]], caches_attribute: list[Attribute]) -> list[list[int]]:
         self.draws += 1
-        new_shape = [2, 4] if self.draws == 1 else [4, 4]
-        return [list(new_shape) for _ in shapes]
+        return [self._stream_shape(index, slot, shape) for slot, shape in enumerate(shapes)]
+
+    def _stream_shape(self, index: int, a: int, shape: list[int]) -> list[int]:
+        return [2, 4] if self.draws == 1 else [4, 4]
 
     def _compute(self, name: str, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
         return tensor
@@ -927,7 +934,6 @@ def test_reset_augmentation_shares_one_draw_across_destination_groups() -> None:
         data_augmentations_list=[augmentations],
     )
     dataset_iter = DatasetIter(
-        rank=0,
         data={"destA": [manager_a], "destB": [manager_b]},
         mapping=[(0, 0, 0), (0, 1, 0)],
         groups_src={
@@ -953,6 +959,61 @@ def test_reset_augmentation_shares_one_draw_across_destination_groups() -> None:
     assert augmentation.draws == 1
     # Both groups therefore rebuild their augmented patch grid from the same shape.
     assert manager_a.patch.get_size(1) == manager_b.patch.get_size(1)
+
+
+@pytest.mark.parametrize("use_cache", [True, False])
+def test_every_patch_of_a_copy_drawn_again_onto_fewer_patches_is_read(use_cache: bool, streaming_dataset_stub) -> None:
+    """The mapping counts the first draw's patches, and a turned volume may hold fewer: an IndexError."""
+
+    class Turn(DataAugmentation):
+        turned = False
+        locality = LocalityKind.ORIENTATION
+
+        def _state_init(self, index, shapes, caches_attribute):
+            return [self._stream_shape(index, slot, shape) for slot, shape in enumerate(shapes)]
+
+        def _axis_remap(self, index, a):
+            return [(1, False), (0, False)] if self.turned else [(0, False), (1, False)]
+
+        def _compute(self, name, index, a, tensor):
+            return tensor.transpose(1, 2) if self.turned else tensor
+
+        def _inverse(self, index, a, tensor):
+            return tensor
+
+    turn = Turn()
+    turn.load(1.0)
+    augmentations = DataAugmentationsList(nb=1, data_augmentations={})
+    augmentations.data_augmentations = [turn]
+    image = np.arange(24, dtype=np.float32).reshape(1, 4, 6)
+    manager = DatasetManager(
+        index=0,
+        group_src="src",
+        group_dest="dest",
+        name="case_000",
+        dataset=cast(Dataset, streaming_dataset_stub(image)),
+        patch=DatasetPatch([2, 5]),
+        transforms=[],
+        data_augmentations_list=[augmentations],
+    )
+    count = manager.get_size(1)
+    dataset_iter = DatasetIter(
+        data={"dest": [manager]},
+        mapping=[(0, 1, patch) for patch in range(count)],
+        groups_src={"src": Group(groups_dest={"dest": GroupTransform(transforms=None, patch_transforms=None)})},
+        inline_augmentations=True,
+        data_augmentations_list=[augmentations],
+        patch_size=[2, 5],
+        overlap=None,
+        buffer_size=1,
+        use_cache=use_cache,
+    )
+    turn.turned = True
+    dataset_iter.reset_augmentation("Train")
+    assert manager.get_size(1) < count
+    dataset_iter.read_order.publish(torch.arange(count))
+    read = torch.cat([dataset_iter[index]["dest"].tensor.flatten() for index in range(count)])
+    assert set(image.flatten().tolist()) <= set(read.tolist())
 
 
 # --------------------------------------------------------------------------------------
@@ -990,6 +1051,18 @@ def test_cross_group_patch_count_check_names_the_case_the_groups_and_their_shape
     message = str(refusal.value)
     assert "case_000" in message and "'A'" in message and "'B'" in message
     assert "[8, 8]" in message and "[8, 4]" in message
+
+
+def test_a_group_named_with_a_wildcard_is_refused() -> None:
+    dataset = DataPrediction(
+        augmentations=None,
+        dataset_filenames=["./Dataset:mha"],
+        groups_src={"*/CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
+        patch=None,
+        subset=PredictionSubset(),
+    )
+    with pytest.raises(DatasetManagerError, match=r"'groups_src\.\*/CT' names its group with a '\*'"):
+        dataset.prepare()
 
 
 def test_destination_groups_with_disagreeing_grids_are_refused_at_prepare(tmp_path: Path) -> None:
@@ -1144,8 +1217,8 @@ def test_windowed_sampler_keeps_a_bounded_set_of_cases_resident() -> None:
 def test_windowed_sampler_epoch_length_is_equal_across_ddp_ranks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every rank must run the same number of batches, whatever cases its shard happens to hold.
 
-    ``Data._split`` pads the shards to equal length precisely because DDP(static_graph=True) hangs
-    when the ranks disagree on the batch count. A length read from the per-rank case-to-worker
+    ``Data._split`` pads the shards to equal length precisely because the averaging of the gradients
+    hangs when the ranks disagree on the batch count. A length read from the per-rank case-to-worker
     partition undoes that: the shards carry the same NUMBER of patches but different cases, so the
     partitions (and the epoch) come out different sizes.
     """
@@ -1305,7 +1378,6 @@ def test_the_windows_declared_are_the_windows_the_patch_route_then_reads(
     )
     mapping = [(0, 0, index) for index in range(manager.get_size(0))]
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": [manager]},
         mapping=mapping,
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -1358,7 +1430,6 @@ def _reload_count(order: list[int], mapping: list[tuple[int, int, int]], n_cases
         for i in range(n_cases)
     ]
     dataset_iter = DatasetIter(
-        rank=0,
         data={"dest": managers},
         mapping=mapping,
         groups_src={"src": Group(groups_dest={"dest": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -1459,7 +1530,7 @@ def test_a_window_keeps_a_worker_reading_each_volume_once() -> None:
 
 @pytest.mark.parametrize("entries, world_size", [(8, 4), (4, 4), (3, 4), (1, 4)])
 def test_every_rank_gets_a_shard_of_the_same_length(entries: int, world_size: int, monkeypatch) -> None:
-    # DDP(static_graph=True) needs every rank to run the same number of backward all-reduces. A shard
+    # The ranks average their gradients at every step, so each must run the same number. A shard
     # fills itself from its own head, and one holding nothing has no head: fewer entries than ranks
     # left it empty, and an empty rank runs no backward at all: the hang this equalises against.
     monkeypatch.setenv("KONFAI_STATE", "TRAIN")
@@ -1522,6 +1593,7 @@ def _prepared_prediction(
     file_format: str,
     shapes: tuple[tuple[int, ...], ...] = ((8, 8), (8, 8)),
     multiple: list[int] | None = None,
+    stages: tuple[Transform, ...] = (),
     **kwargs,
 ) -> DataPrediction:
     """A prediction over cases of ``shapes`` (two 8x8 ones) stored in ``file_format``, its managers built."""
@@ -1531,9 +1603,11 @@ def _prepared_prediction(
         store.write("CT", f"CASE_{index:03d}", np.zeros((1, *shape), np.float32), attributes)
     kwargs.setdefault("patch", DatasetPatch(patch_size=[4, 4], overlap=None))
     kwargs.setdefault("augmentations", None)
+    chain = {str(rank): SimpleNamespace(get_transform=lambda *_, s=s, **__: s) for rank, s in enumerate(stages)}
+    group = GroupTransform(transforms=cast("dict[str, TransformLoader]", chain), patch_transforms=None)
     dataset = DataPrediction(
         dataset_filenames=[f"{root}:{file_format}"],
-        groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
+        groups_src={"CT": Group(groups_dest={"CT": group})},
         subset=PredictionSubset(),
         **kwargs,
     )
@@ -1584,6 +1658,56 @@ def test_a_one_pass_reader_loads_a_tta_case_that_fits_the_budget_whole(
     samples[0]
 
     assert samples.data["CT"][0].loaded is loaded
+
+
+@pytest.mark.parametrize(("fits", "workers"), [(True, False), (True, True), (False, False)])
+def test_a_one_pass_reader_measures_a_statistic_ahead_only_for_a_case_it_does_not_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], fits: bool, workers: bool
+) -> None:
+    """A percentile of a clipped input. Where the budget holds the case whole, its load measures as it serves: one
+    pass. Where it does not, the percentile is measured by regions, and the patches are read as regions too. Workers
+    would each load it: it is measured once before them, and they read its patches as regions."""
+    pytest.importorskip("SimpleITK")
+    monkeypatch.setenv("KONFAI_ROOT", "Predictor")
+    monkeypatch.setenv("KONFAI_STATE", str(State.PREDICTION))
+    monkeypatch.setattr(samples_module, "per_rank_budget_bytes", lambda: 1 << 40 if fits else 1000)
+    monkeypatch.setattr(samples_module, "_said_why_a_case_is_materialized", False)
+    measured = []
+    received = DatasetManager.received_blocks
+    monkeypatch.setattr(DatasetManager, "received_blocks", lambda *args: measured.append(1) or received(*args))
+    stages = (Clip(-1, 1), Clip("min", "percentile:90"))
+    (loaders,), _, _ = _prepared_prediction(tmp_path / "mha", "mha", stages=stages).get_data(1)
+    samples = loaders[0].dataset
+    if workers:
+        samples.read_order.share()
+    samples.load("Prediction")
+
+    patches = [samples[index]["CT"].tensor for index in range(4)]
+
+    assert bool(measured) is not fits
+    assert samples.data["CT"][0].loaded is (fits and not workers)
+    assert not any(patch.any() for patch in patches)
+    assert "cannot be read as a region" not in capsys.readouterr().out
+
+
+def test_the_cases_are_priced_before_the_threads_that_warm_them(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A price walks the plans of every group of its case, which a thread may be warming for another group."""
+    monkeypatch.setenv("KONFAI_ROOT", "Predictor")
+    monkeypatch.setenv("KONFAI_STATE", str(State.PREDICTION))
+    monkeypatch.setattr(samples_module, "per_rank_budget_bytes", lambda: 1 << 40)
+    priced = []
+    price = samples_module.CaseMaterializer.load_bytes
+
+    def spied(self, copies):
+        priced.append(threading.current_thread())
+        return price(self, copies)
+
+    monkeypatch.setattr(samples_module.CaseMaterializer, "load_bytes", spied)
+    (loaders,), _, _ = _prepared_prediction(tmp_path / "h5", "h5").get_data(1)
+    loaders[0].dataset.load("Prediction")
+    assert priced and set(priced) == {threading.current_thread()}
 
 
 def test_a_case_that_cannot_stream_is_explained_after_one_loaded_for_fitting_the_budget(
@@ -1852,7 +1976,6 @@ def test_dataset_iter_marks_items_from_its_single_pass_flag() -> None:
             data_augmentations_list=[],
         )
         return DatasetIter(
-            rank=0,
             data={"dest": [manager]},
             mapping=[(0, 0, 0)],
             groups_src={"src": Group(groups_dest={"dest": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -1896,7 +2019,6 @@ def test_a_training_loader_says_what_streaming_reads_of_the_first_case_it_is_hig
     ]
     mapping = [(case, 0, patch) for case, manager in enumerate(managers) for patch in range(manager.patch.get_size(0))]
     dataset_iter = DatasetIter(
-        rank=0,
         data={"CT": managers},
         mapping=[mapping[0], *mapping],
         groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
@@ -1947,7 +2069,6 @@ def test_a_stage_refusal_on_a_loaded_case_arrives_as_its_own_error(use_cache: bo
         data_augmentations_list=[],
     )
     dataset_iter = DatasetIter(
-        rank=0,
         data={"dest": [manager]},
         mapping=[(0, 0, 0)],
         groups_src={"src": Group(groups_dest={"dest": chain})},
@@ -1975,7 +2096,7 @@ def test_a_stage_refusal_on_a_loaded_case_arrives_as_its_own_error(use_cache: bo
 def test_prediction_subset_none_selects_full_dataset() -> None:
     subset = PredictionSubset(None)
 
-    selected = subset(["CASE_000", "CASE_001", "CASE_002"], {})
+    selected = subset(["CASE_000", "CASE_001", "CASE_002"])
 
     assert selected == {"CASE_000", "CASE_001", "CASE_002"}
 
@@ -1983,7 +2104,7 @@ def test_prediction_subset_none_selects_full_dataset() -> None:
 def test_prediction_subset_accepts_explicit_index_lists() -> None:
     subset = PredictionSubset([0, 2])
 
-    selected = subset(["CASE_000", "CASE_001", "CASE_002"], {})
+    selected = subset(["CASE_000", "CASE_001", "CASE_002"])
 
     assert selected == {"CASE_000", "CASE_002"}
 
@@ -1995,7 +2116,7 @@ def test_prediction_subset_accepts_lists_of_case_files(tmp_path: Path) -> None:
     file_b.write_text("CASE_001\n", encoding="utf-8")
     subset = PredictionSubset([str(file_a), str(file_b)])
 
-    selected = subset(["CASE_000", "CASE_001", "CASE_002", "CASE_003"], {})
+    selected = subset(["CASE_000", "CASE_001", "CASE_002", "CASE_003"])
 
     assert selected == {"CASE_000", "CASE_001", "CASE_002"}
 
@@ -2007,7 +2128,7 @@ def test_prediction_subset_keeps_tilde_file_exclusion_with_file_lists(tmp_path: 
     exclude_file.write_text("CASE_001\n", encoding="utf-8")
     subset = PredictionSubset([str(include_file), f"~{exclude_file}"])
 
-    selected = subset(["CASE_000", "CASE_001", "CASE_002", "CASE_003"], {})
+    selected = subset(["CASE_000", "CASE_001", "CASE_002", "CASE_003"])
 
     assert selected == {"CASE_000", "CASE_002"}
 
@@ -2026,7 +2147,7 @@ def test_prediction_subset_accepts_windows_style_case_list_paths(monkeypatch: py
         staticmethod(lambda filename: ["CASE_000", "CASE_002"] if filename == windows_file else []),
     )
 
-    selected = subset(["CASE_000", "CASE_001", "CASE_002", "CASE_003"], {})
+    selected = subset(["CASE_000", "CASE_001", "CASE_002", "CASE_003"])
 
     assert selected == {"CASE_000", "CASE_002"}
 
@@ -2052,10 +2173,10 @@ class InfoCountingDataset:
         return [1, 2, 2], geometry([0.0, 0.0], [1.0, 1.0])
 
 
-def test_an_evaluation_keeps_its_roots_across_its_two_resolves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``DataMetric.prepare`` resolves the sources twice (the sizing pass, then the selection) and a
-    re-plan resolves them again: one ``Dataset`` per root serves them all, so a header is parsed once
-    and answered from its cache after that."""
+def test_an_evaluation_keeps_its_roots_across_a_replan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The selection, the sizing and the managers read the headers one after the other, and a re-plan reads them
+    again: one ``Dataset`` per root serves them all, so a header is parsed once and answered from its cache after
+    that."""
     pytest.importorskip("SimpleITK")
     from konfai.data.data_manager import DataMetric, GroupMetric, GroupTransformMetric
 
@@ -2071,7 +2192,7 @@ def test_an_evaluation_keeps_its_roots_across_its_two_resolves(tmp_path: Path, m
         dataset_init(self, *args, **kwargs)
 
     def counting_get_infos(self, groups, name):
-        counts["cached" if (groups, name) in self._infos_cache else "parsed"] += 1
+        counts["cached" if (groups, name, self.level) in self._infos_cache else "parsed"] += 1
         return dataset_get_infos(self, groups, name)
 
     monkeypatch.setattr(Dataset, "__init__", counting_init)
@@ -2083,8 +2204,8 @@ def test_an_evaluation_keeps_its_roots_across_its_two_resolves(tmp_path: Path, m
         },
     )
     data.prepare()
-    # Parsed by the sizing pass; then answered from the cache to the selection, which sets aside a case
-    # whose header does not read, and to the managers.
+    # Parsed by the selection, which sets aside a case whose header does not read; then answered from the cache to
+    # the sizing and to the managers.
     assert counts == {"datasets": 1, "parsed": 8, "cached": 16}
     roots = list(data.datasets.values())
     data.patch = DatasetPatch(patch_size=[2, 2])
@@ -2105,32 +2226,6 @@ def test_builtin_subset_does_not_read_infos_during_common_name_resolution() -> N
     assert dataset_name["CT"]["fake"] == ["CASE_000", "CASE_001"]
     assert subset_names == {"CASE_000", "CASE_001"}
     assert cast(InfoCountingDataset, dataset.datasets["fake"]).info_calls == 0
-
-
-def test_custom_subset_can_still_request_infos_during_common_name_resolution() -> None:
-    class InfoAwareSubset(PredictionSubset):
-        def __init__(self) -> None:
-            super().__init__(None)
-            self.last_infos: dict[str, tuple[list[int], Attribute]] | None = None
-
-        def __call__(self, names: list[str], infos: dict[str, tuple[list[int], Attribute]]) -> set[str]:
-            self.last_infos = infos
-            return set(names)
-
-    subset = InfoAwareSubset()
-    dataset = DataPrediction(
-        augmentations=None,
-        subset=subset,
-        groups_src={"CT": Group(groups_dest={"CT": GroupTransform(transforms=None, patch_transforms=None)})},
-    )
-    dataset.datasets = {"fake": cast(Dataset, InfoCountingDataset())}
-
-    _dataset_name, subset_names = dataset._resolve_common_names({"CT": [("fake", True)]}, None)
-
-    assert subset_names == {"CASE_000", "CASE_001"}
-    assert subset.last_infos is not None
-    assert set(subset.last_infos) == {"CASE_000", "CASE_001"}
-    assert cast(InfoCountingDataset, dataset.datasets["fake"]).info_calls == 2
 
 
 # --------------------------------------------------------------------------------------
@@ -2164,6 +2259,8 @@ def test_split_path_spec_supports_windows_paths_without_breaking_drive_letters()
     assert split_path_spec(r"C:\Dataset") == (r"C:\Dataset", None, "mha")
     assert split_path_spec(r"C:\Dataset:mha") == (r"C:\Dataset", None, "mha")
     assert split_path_spec(r"C:\Dataset:a:mha", allowed_flags={"a", "i"}) == (r"C:\Dataset", "a", "mha")
+    assert split_path_spec(r"C:\out:omezarr@2") == (r"C:\out", None, "omezarr@2")
+    assert split_path_spec("C:/out:nii.gz") == ("C:/out", None, "nii.gz")
 
 
 def test_split_path_spec_keeps_a_uri_whole_including_its_level_suffix() -> None:
@@ -2173,6 +2270,9 @@ def test_split_path_spec_keeps_a_uri_whole_including_its_level_suffix() -> None:
     assert split_path_spec("s3://bucket") == ("s3://bucket", None, "mha")
     assert split_path_spec("s3://bucket:omezarr") == ("s3://bucket", None, "omezarr")
     assert split_path_spec("s3://bucket/cohort:omezarr@3") == ("s3://bucket/cohort", None, "omezarr@3")
+    # a level does not make a format unknown: the colon left of it stays the path's
+    assert split_path_spec("./x:y:omezarr@2") == ("./x:y", None, "omezarr@2")
+    assert split_path_spec("./x:a:omezarr@2", allowed_flags={"a", "i"}) == ("./x", "a", "omezarr@2")
     assert split_path_spec("memory://cohort:i:omezarr", allowed_flags={"a", "i"}) == (
         "memory://cohort",
         "i",
@@ -2291,7 +2391,12 @@ def test_a_prediction_measures_its_batch_over_copies_of_another_shape_it_pads(
 
 def test_the_worst_case_voxels_are_those_of_one_case_not_of_the_per_axis_maximum() -> None:
     data = object.__new__(DataPrediction)
-    data._managers = {"Volume": [SimpleNamespace(shapes=[[202, 362, 362]]), SimpleNamespace(shapes=[[89, 512, 512]])]}
-    data._validation_managers = None
+    data._managers = {
+        "Volume": [SimpleNamespace(base_shape=[1], shapes=[shape]) for shape in ([202, 362, 362], [89, 512, 512])]
+    }
+    data._validation_managers = data.patch = None
     assert data.worst_case_shape() == [202, 512, 512]
     assert data.worst_case_voxels() == 202 * 362 * 362
+    # What a free axis is padded to counts, and two cases both shorter stack.
+    data.patch = DatasetPatch([1, 0, 0], min_size=[1, 600, 600])
+    assert data.worst_case_shape() == [202, 600, 600] and data.patches_stack()

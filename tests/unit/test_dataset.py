@@ -41,7 +41,8 @@ from konfai.utils.dataset import (
     read_landmarks,
 )
 from konfai.utils.dataset import raw_block as raw_block_module
-from konfai.utils.dataset.h5 import _get_h5_file_lock
+from konfai.utils.dataset.h5 import H5File, _get_h5_file_lock
+from konfai.utils.dataset.statistics import data_quantiles
 from konfai.utils.errors import DatasetManagerError
 
 sitk = pytest.importorskip("SimpleITK")
@@ -204,6 +205,16 @@ def test_h5_missing_group_raises_the_designed_refusal_not_attributeerror(tmp_pat
         ):
             with pytest.raises(DatasetManagerError, match="is not in"):
                 read()
+
+
+def test_an_h5_write_before_the_file_is_opened_is_refused(tmp_path: Path) -> None:
+    """Dropped in silence, a write outside the ``with`` block read as done, and a stream that could not be
+    opened as a format that cannot write by regions."""
+    backend = H5File(str(tmp_path / "Cases"), False)
+    with pytest.raises(DatasetManagerError, match="before it is opened"):
+        backend.data_to_file("CT", np.zeros((1, 2, 2), dtype=np.float32))
+    with pytest.raises(DatasetManagerError, match="before it is opened"):
+        backend.open_data_stream("CT", [1, 2, 2], np.dtype(np.float32), Attribute())
 
 
 @pytest.mark.parametrize("file_format", ["h5", "itktransform"])
@@ -467,6 +478,18 @@ def _named(refusal: BaseException) -> list[Path]:
     """The files a refusal names, as paths: KonfAI spells a root with forward slashes on every system, where a
     test's own paths take the system's separator."""
     return [Path(name) for name in re.findall(r"'([^']+)'", str(refusal))]
+
+
+def test_a_group_never_reads_the_file_of_another_whose_name_starts_with_its_own(tmp_path: Path) -> None:
+    """``CT.mask.nii.gz`` is the group ``CT.mask``: whatever order the disk lists them in, ``CT`` reads its own file."""
+    case = tmp_path / "Dataset" / "CASE_000"
+    case.mkdir(parents=True)
+    root = case.as_posix()
+    backend = Dataset.SitkFile(f"{root}/", True, "mha")
+    (case / "CT.mask.nii.gz").touch()
+    assert backend._probe_data_path(f"{root}/CT") is None
+    (case / "CT.nii.gz").touch()
+    assert backend._probe_data_path(f"{root}/CT") == f"{root}/CT.nii.gz"
 
 
 @pytest.mark.parametrize(
@@ -1078,6 +1101,24 @@ def test_init_overrides_mha_token_for_ome_zarr_store(tmp_path: Path) -> None:
     assert Dataset(str(root), "mha").file_format == "omezarr"
 
 
+def test_init_keeps_the_token_of_a_caller_that_knows_the_format(tmp_path: Path) -> None:
+    root = _make_case(tmp_path / "ds", "Volume_0.ome.zarr")
+    assert Dataset(str(root), "mha", detect=False).file_format == "mha"
+
+
+@pytest.mark.parametrize("output", ["OutputDataset", "OutputLayerDataset"])
+def test_an_output_named_as_the_inputs_folder_takes_their_form_unless_its_format_is_exact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    from konfai.predictor import output as outputs
+
+    monkeypatch.chdir(tmp_path)
+    _make_case(tmp_path / "Dataset", "Volume_0.ome.zarr")
+    written = getattr(outputs, output)
+    assert written(dataset_filename="./Dataset:mha").file_format == "omezarr"
+    assert written(dataset_filename="./Dataset:mha", exact_format=True).file_format == "mha"
+
+
 def test_init_keeps_token_for_plain_file_dataset(tmp_path: Path) -> None:
     root = _make_case(tmp_path / "ds", "Volume_0.mha", is_dir=False)
     assert Dataset(str(root), "mha").file_format == "mha"
@@ -1175,6 +1216,15 @@ def test_get_infos_reads_only_the_header_for_a_mismatched_extension(tmp_path: Pa
     assert np.allclose(attributes.get_np_array("Spacing"), [1.5, 1.5, 2.0])
 
 
+def test_a_region_of_a_npy_is_the_readers_own(tmp_path: Path) -> None:
+    """It was the file's read-only map: a stage writing into its input (``Clip``) ended the process."""
+    dataset = Dataset(tmp_path / "store", "mha")
+    dataset.write("CT", "P0", np.arange(64, dtype=np.float32).reshape(1, 4, 4, 4))  # no geometry: stored as CT.npy
+    region, _ = dataset.read_data_slice("CT", "P0", (slice(None), slice(0, 2), slice(None), slice(None)))
+    region[:] = -1.0
+    assert dataset.read_data("CT", "P0")[0].min() == 0.0
+
+
 def test_get_infos_reads_a_npy_header_off_the_map(tmp_path: Path, monkeypatch) -> None:
     """A ``.npy`` entry answers its shape from the header: the statistics fold and the plan ask for it
     before any block, and a whole load there is the volume in memory the fold exists to avoid."""
@@ -1246,49 +1296,30 @@ def test_membership_is_asked_of_disk_not_of_the_listing(tmp_path: Path) -> None:
     assert not dataset.is_dataset_exist("MASK", "P999")
 
 
-def _write_mask_in_child(root: str, case: str) -> None:
+def _write_mask_in_child(root: str, file_format: str) -> None:
     from konfai.utils.dataset import Attribute as ChildAttribute
     from konfai.utils.dataset import Dataset as ChildDataset
 
-    ChildDataset(root, "mha").write("MASK", case, np.ones((4, 4, 4), dtype=np.uint8), ChildAttribute())
+    ChildDataset(root, file_format).write("MASK", "P001", np.ones((4, 4, 4), dtype=np.uint8), ChildAttribute())
 
 
-def test_membership_sees_an_entry_written_by_another_process(tmp_path: Path) -> None:
+@pytest.mark.parametrize("file_format", ["mha", "h5"])
+def test_membership_sees_an_entry_written_by_another_process(tmp_path: Path, file_format: str) -> None:
     """The loader's ``Save`` runs in a DataLoader worker while the output transform reads in the parent,
-    so no in-process memo can be invalidated across that boundary. Membership has to ask the disk."""
+    so no in-process memo can be invalidated across that boundary. Membership has to ask the disk.
+
+    A single store answers the same way a directory does: the pool closes a handle whose store changed underneath
+    it. Opening a second handle beside it is not enough: HDF5 shares a file's metadata state across the handles one
+    process holds, so a second handle inherits the first's view."""
+    if file_format == "h5":
+        pytest.importorskip("h5py")
     root = str(tmp_path / "ds") + "/"
     Path(root).mkdir()
-    reader = Dataset(root, "mha")
+    reader = Dataset(root, file_format)
     reader.write("MASK", "P000", np.ones((4, 4, 4), dtype=np.uint8), Attribute())
     assert reader.get_names("MASK") == ["P000"]  # the parent memoises its listing here
 
-    child = multiprocessing.get_context("spawn").Process(target=_write_mask_in_child, args=(root, "P001"))
-    child.start()
-    child.join(120)
-    assert child.exitcode == 0, "the writer process failed; the assertion below would prove nothing"
-
-    assert reader.is_dataset_exist("MASK", "P001")
-
-
-def _write_mask_in_child_h5(root: str, case: str) -> None:
-    from konfai.utils.dataset import Attribute as ChildAttribute
-    from konfai.utils.dataset import Dataset as ChildDataset
-
-    ChildDataset(root, "h5").write("MASK", case, np.ones((4, 4, 4), dtype=np.uint8), ChildAttribute())
-
-
-def test_membership_sees_an_h5_entry_written_by_another_process(tmp_path: Path) -> None:
-    """A single store answers the same way a directory does: the pool closes a handle whose store
-    changed underneath it. Opening a second handle beside it is not enough: HDF5 shares a file's metadata
-    state across the handles one process holds, so a second handle inherits the first's view."""
-    pytest.importorskip("h5py")
-    root = str(tmp_path / "ds") + "/"
-    Path(root).mkdir()
-    reader = Dataset(root, "h5")
-    reader.write("MASK", "P000", np.ones((4, 4, 4), dtype=np.uint8), Attribute())
-    assert reader.get_names("MASK") == ["P000"]
-
-    child = multiprocessing.get_context("spawn").Process(target=_write_mask_in_child_h5, args=(root, "P001"))
+    child = multiprocessing.get_context("spawn").Process(target=_write_mask_in_child, args=(root, file_format))
     child.start()
     child.join(120)
     assert child.exitcode == 0, "the writer process failed; the assertion below would prove nothing"
@@ -1311,7 +1342,7 @@ def test_an_evicted_h5_handle_goes_back_with_the_view_it_had(tmp_path: Path) -> 
     store = dataset.filename + ".h5"
     pooled = _h5_read_pool._handles.pop(store)
 
-    child = multiprocessing.get_context("spawn").Process(target=_write_mask_in_child_h5, args=(root, "P001"))
+    child = multiprocessing.get_context("spawn").Process(target=_write_mask_in_child, args=(root, "h5"))
     child.start()
     child.join(120)
     assert child.exitcode == 0, "the writer process failed; the assertions below would prove nothing"
@@ -1468,6 +1499,28 @@ def test_read_data_quantile_is_numpys_without_holding_the_volume(
         np.testing.assert_allclose(got, np.quantile(ends, (0.05, 0.5, 0.95)), rtol=1e-6)
 
 
+@pytest.mark.parametrize("dtype", ["?", "u1", "i1", ">i2", "u2", "i4", "u8", "i8", "f2", ">f4", "f8"])
+def test_quantiles_of_every_type_a_store_holds_are_found_in_the_same_passes(dtype: str) -> None:
+    kind = np.dtype(dtype)
+    bits = np.random.default_rng(3).integers(0, 256, (2, 30, 20, 10 * kind.itemsize), dtype=np.uint8)
+    volume = bits.view(kind) if kind.kind != "b" else bits > 99
+    if kind.kind == "f":
+        volume = np.where(np.isfinite(volume), volume, -0.0).astype(kind)  # values of every magnitude
+    passes = []
+
+    def blocks():
+        passes.append(1)
+        return (volume[:, start : start + 7] for start in range(0, 30, 7))
+
+    qs = (0.0, 0.05, 0.05, 0.5, 1.0)
+    found = data_quantiles(blocks, qs)
+    assert len(passes) == max(1, kind.itemsize // 2)
+    ordered = np.sort(volume.reshape(-1))
+    for q, got in zip(qs, found, strict=True):
+        rank = q * (ordered.size - 1)
+        assert ordered[int(np.floor(rank))] <= got <= ordered[int(np.ceil(rank))]
+
+
 def test_a_transform_file_the_h5_pool_holds_stays_readable_as_a_transform(tmp_path: Path) -> None:
     """HDF5 refuses to open a file this process already holds under the other file-locking flag. The h5
     read pool opens unlocked and keeps its handle for the life of the process, so the itktransform reader
@@ -1527,6 +1580,28 @@ def test_the_readers_own_itk_keys_do_not_travel_with_the_volume(tmp_path: Path) 
     _, attributes = image_to_data(read)
     assert attributes["Study"] == "phantom"
     assert not [key for key in attributes.keys() if key.startswith("ITK_")]
+
+
+def test_the_header_read_records_what_the_pixel_read_records_after_another_tool_changed_the_header(
+    tmp_path: Path,
+) -> None:
+    """A file KonfAI wrote carries its geometry stack as header fields, and a tool that rewrites the
+    header keeps them: the plan (the header read) and the pixels then have to follow the same geometry."""
+    attributes = Attribute()
+    attributes["Origin"] = np.zeros(3)
+    attributes["Spacing"] = np.asarray([1.0, 1.0, 2.0])
+    attributes["Direction"] = np.eye(3).reshape(-1)
+    Dataset(tmp_path / "Dataset", "mha").write("CT", "CASE_000", np.zeros((1, 3, 4, 5), dtype=np.float32), attributes)
+    path = str(tmp_path / "Dataset" / "CASE_000" / "CT.mha")
+    image = sitk.ReadImage(path)
+    image.SetSpacing((0.5, 0.5, 4.0))
+    sitk.WriteImage(image, path)
+
+    dataset = Dataset(tmp_path / "Dataset", "mha")
+    _, planned = dataset.get_infos("CT", "CASE_000")
+    _, read = dataset.read_data("CT", "CASE_000")
+    np.testing.assert_array_equal(planned.get_np_array("Spacing"), [0.5, 0.5, 4.0])
+    assert dict(planned) == dict(read)
 
 
 # --------------------------------------------------------------------------------------
@@ -2211,6 +2286,62 @@ def test_a_metaimage_entry_keeps_its_pixels_through_its_transfers_and_an_interru
     for name in ("a.mhd", "b.mhd"):
         image = sitk.ReadImage(str(tmp_path / name))
         assert image.GetSpacing() == (1.0, 1.0, 1.0) and sitk.GetArrayFromImage(image).max() == 1.0
+
+
+def test_a_replaced_metaimage_leaves_the_pixels_another_header_reads(tmp_path: Path, image_attributes) -> None:
+    """Two headers on one .raw: neither a write nor a published transfer over the first takes the second's pixels."""
+    sitk = pytest.importorskip("SimpleITK")
+    from konfai.utils.dataset import staged_entry, transfer_entry
+
+    dataset, case = Dataset(tmp_path, "mhd"), tmp_path / "P000"
+    header = image_attributes([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    for value, second in ((1.0, "after_a_write.mhd"), (2.0, "after_a_transfer.mhd")):
+        dataset.write("CT", "P000", np.full((1, 2, 3, 4), value, np.float32), header)
+        (case / second).write_bytes((case / "CT.mhd").read_bytes())
+    dataset.write("MR", "P000", np.zeros((1, 2, 3, 4), np.float32), header)
+    with staged_entry(case / "CT.mhd") as staged:
+        transfer_entry(case / "MR.mhd", staged)
+
+    read = {path.stem: sitk.GetArrayFromImage(sitk.ReadImage(str(path))).max() for path in case.glob("*.mhd")}
+    assert read == {"CT": 0.0, "MR": 0.0, "after_a_transfer": 2.0, "after_a_write": 1.0}
+
+
+@pytest.mark.parametrize("spelling", ["./{}", "{folder}/{}", "unreadable"])
+def test_a_replaced_metaimage_leaves_the_pixels_another_header_may_read(
+    tmp_path: Path, image_attributes, monkeypatch: pytest.MonkeyPatch, spelling: str
+) -> None:
+    """The other header names them another way, or cannot be read to tell."""
+    from konfai.utils.dataset import raw_block
+
+    dataset, case = Dataset(tmp_path, "mhd"), tmp_path / "P000"
+    header = image_attributes([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    dataset.write("CT", "P000", np.ones((1, 2, 3, 4), np.float32), header)
+    (pixels,) = [path for path in case.iterdir() if path.suffix != ".mhd"]
+    named = (case / "CT.mhd").read_text().replace(pixels.name, spelling.format(pixels.name, folder=case.as_posix()))
+    (case / "other.mhd").write_text(named)
+    if spelling == "unreadable":
+        real = raw_block._mha_header
+
+        def read(path: str):
+            if Path(path).name == "other.mhd":
+                raise PermissionError(path)
+            return real(path)
+
+        monkeypatch.setattr(raw_block, "_mha_header", read)
+    dataset.write("CT", "P000", np.zeros((1, 2, 3, 4), np.float32), header)
+
+    assert pixels.is_file()
+
+
+@pytest.mark.parametrize("text", ["liver;spleen", '["liver", "spleen"]'])
+def test_a_region_of_an_image_keeps_its_own_labels_key(tmp_path: Path, image_attributes, text: str) -> None:
+    """``Labels`` follows the rows of a point set; on an image it is the header's own text."""
+    header = image_attributes([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+    header["Labels"] = text
+    dataset = Dataset(tmp_path, "h5")
+    dataset.write("SEG", "P000", np.ones((1, 4, 3, 2), np.uint8), header)
+    region = (slice(0, 1), slice(1, 3), slice(0, 3), slice(0, 2))
+    assert dataset.read_data_slice("SEG", "P000", region)[1]["Labels"] == text
 
 
 def _detached_header(folder: Path, name: str, pixels: str, header: str = "ElementDataFile = {}\n") -> Path:

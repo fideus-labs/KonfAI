@@ -25,7 +25,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from harness import prepare_experiment_dir, replace_once, run_workflow
+from harness import case_names, prediction_path, prepare_experiment_dir, replace_once, run_workflow
 
 pytestmark = pytest.mark.integration
 
@@ -43,18 +43,18 @@ import konfai.predictor as predictor_module
 import konfai.predictor.loop as predictor_loop
 import konfai.utils.vram as vram_module
 from konfai.predictor import build_predict, predict
-from konfai.trainer import train
+from harness import train_once
 
 ATTEMPTS = []
 
 
 def install_auto_patch_probes() -> None:
-    """Force the first attempt to OOM and stub the CUDA readings (this is a CPU-only run)."""
+    """Force the first two attempts to OOM and stub the CUDA readings (this is a CPU-only run)."""
     original_run = predictor_loop._Predictor.run
 
     def run_with_forced_oom(self):
-        ATTEMPTS.append(list(self.dataset.get_patch_config()[0]))
-        if len(ATTEMPTS) == 1:
+        ATTEMPTS.append((self.batch, list(self.dataset.get_patch_config()[0])))
+        if len(ATTEMPTS) <= 2:
             raise torch.cuda.OutOfMemoryError("forced OOM: pretend the full-slice forward does not fit")
         return original_run(self)
 
@@ -65,21 +65,9 @@ def install_auto_patch_probes() -> None:
 
 def main() -> None:
     root = Path.cwd()
-    train(
-        overwrite=True,
-        gpu=[],
-        cpu=1,
-        quiet=True,
-        tensorboard=False,
-        config=root / "Config.yml",
-        checkpoints_dir=root / "Checkpoints",
-        statistics_dir=root / "Statistics",
-    )
-    checkpoints = sorted((root / "Checkpoints" / "__TRAIN_NAME__").glob("*.pt"))
-    if not checkpoints:
-        raise RuntimeError("no checkpoints produced")
+    checkpoint = train_once(root, "__TRAIN_NAME__")
     predict(
-        models=[checkpoints[-1]],
+        models=[checkpoint],
         overwrite=True,
         gpu=[],
         cpu=1,
@@ -94,17 +82,17 @@ def main() -> None:
     os.environ["KONFAI_VERBOSE"] = "False"
     install_auto_patch_probes()
     predictor = build_predict(
-        models=[checkpoints[-1]],
+        models=[checkpoint],
         prediction_file=root / "PredictionAuto.yml",
         predictions_dir=root / "Predictions_auto",
     )
     with predictor as configured:
         configured.setup(1)
         configured(0)
-    # Attempt 1: the free axes at full extent; attempt 2: one more patch along the first free axis, its
-    # 16 voxels cut into two equal parts (the pinned Z=1 never moves). Anything else means the restart
-    # loop did not do its job.
-    if ATTEMPTS != [[1, 0, 0], [1, 8, 16]]:
+    # Attempt 1: the free axes at full extent; attempt 2: half the batch, the patches whole; attempt 3: one more
+    # patch along the first free axis, its 16 voxels cut into two equal parts (the pinned Z=1 never moves).
+    # Anything else means the restart loop did not do its job.
+    if ATTEMPTS != [(2, [1, 0, 0]), (1, [1, 0, 0]), (1, [1, 8, 16])]:
         raise RuntimeError(f"unexpected restart sequence: {ATTEMPTS}")
 
 
@@ -121,6 +109,7 @@ def auto_patch_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[str,
     base = (experiment_dir / "Prediction.yml").read_text(encoding="utf-8")
     auto = replace_once(base, "patch_size: [1, 16, 16]", "patch_size: [1, 0, 0]")
     auto = replace_once(auto, "overlap: None", "overlap: 0")
+    auto = replace_once(auto, "batch_size: 16", "batch_size: 2")
     (experiment_dir / "PredictionAuto.yml").write_text(auto, encoding="utf-8")
 
     runner_path = experiment_dir / "run_auto_patch_prediction.py"
@@ -133,18 +122,10 @@ def auto_patch_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[str,
     }
 
 
-def _prediction_path(predictions_dir: Path, case: str) -> Path:
-    path = predictions_dir / TRAIN_NAME / "Dataset" / case / "sCT.mha"
-    assert path.exists(), f"missing prediction output: {path}"
-    return path
-
-
 def test_auto_patch_restart_is_voxel_identical_to_whole_volume(auto_patch_experiment: dict[str, Path]) -> None:
-    cases = sorted(path.name for path in auto_patch_experiment["dataset_dir"].iterdir() if path.is_dir())
-    assert cases, "synthetic dataset is empty"
-    for case in cases:
-        reference = SimpleITK.ReadImage(str(_prediction_path(auto_patch_experiment["reference"], case)))
-        auto = SimpleITK.ReadImage(str(_prediction_path(auto_patch_experiment["auto"], case)))
+    for case in case_names(auto_patch_experiment["dataset_dir"]):
+        reference = SimpleITK.ReadImage(str(prediction_path(auto_patch_experiment["reference"], TRAIN_NAME, case)))
+        auto = SimpleITK.ReadImage(str(prediction_path(auto_patch_experiment["auto"], TRAIN_NAME, case)))
         assert auto.GetOrigin() == reference.GetOrigin(), case
         assert auto.GetSpacing() == reference.GetSpacing(), case
         assert auto.GetDirection() == reference.GetDirection(), case

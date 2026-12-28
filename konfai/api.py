@@ -32,7 +32,6 @@ The contract:
 """
 
 import hashlib
-import importlib
 import json
 import os
 import sys
@@ -171,8 +170,8 @@ def _launch(
 
 def _check_gpu_ids(gpu: Sequence[int] | None) -> None:
     """The ids ``CUDA_VISIBLE_DEVICES`` lists, as the CLI's ``--gpu`` takes. The launcher writes the chosen
-    ids into it, so any other id unmasks a GPU the caller hid, or runs on CPU. Unset, nothing is checked:
-    counting the devices initializes CUDA, which fixes the visible set before the launcher narrows it."""
+    ids into it, so any other id unmasks a GPU the caller hid, or runs on CPU. Unset, nothing is checked here:
+    after a run on a GPU torch counts that run's devices only, where a spawned rank has them all."""
     if not gpu or "CUDA_VISIBLE_DEVICES" not in os.environ:
         return
     from konfai import cuda_visible_devices
@@ -220,19 +219,6 @@ def _classpath(stage: object, default_modules: tuple[str, ...]) -> str:
     return cls.__name__ if module in default_modules else f"{module}:{cls.__name__}"
 
 
-def _qualified_spelling(stage: object, name: str, default_modules: tuple[str, ...]) -> str:
-    """A repeated bare name's second spelling: module-qualified, resolved as the binder resolves it."""
-    if not isinstance(stage, Mapping):
-        return f"{_public_module(type(stage), default_modules)}:{type(stage).__name__}"
-    for module in default_modules:
-        if hasattr(importlib.import_module(module), name):
-            return f"{module}:{name}"
-    raise ConfigError(
-        f"'{name}' appears twice and resolves in no default module, so its second spelling is unknown.",
-        "Spell the second occurrence with its module: {'my_module:" + name + "': {...}}.",
-    )
-
-
 def _stage_entry(stage: object, default_modules: tuple[str, ...], where: str) -> tuple[str, object]:
     """One chain entry: ``(classpath, kwargs-subtree)`` from a live object or a mapping."""
     if isinstance(stage, Mapping):
@@ -257,26 +243,14 @@ def _stage_entry(stage: object, default_modules: tuple[str, ...], where: str) ->
 
 
 def _chain_tree(stages: object, default_modules: tuple[str, ...], where: str) -> dict[str, object]:
-    """A chain (a sequence of stages), as the mapping the config tree holds, in order: the second
-    occurrence of a class is written module-qualified, from the third on under an occurrence key
-    (``Clip#3``); an already-qualified classpath keeps its module in every occurrence key."""
+    """A chain (a sequence of stages), as the mapping the config tree holds, in order: a repeated class is numbered as
+    the binder numbers a chain written as a YAML list (``Clip``, ``Clip#2``, ``Clip#3``)."""
+    from konfai.utils.config import _occurrence_mapping
+
     if isinstance(stages, Mapping):  # a chain already spelled as its tree
         return {str(key): _yaml_safe(value, f"{where}.{key}") for key, value in stages.items()}
-    tree: dict[str, object] = {}
-    occurrences: dict[str, int] = {}
-    for index, stage in enumerate(_stage_sequence(stages, where)):
-        classpath, kwargs = _stage_entry(stage, default_modules, f"{where}[{index}]")
-        occurrences[classpath] = occurrences.get(classpath, 0) + 1
-        key = classpath
-        if key in tree and ":" not in classpath:
-            key = _qualified_spelling(stage, classpath, default_modules)
-        if key in tree:
-            key = f"{classpath}#{occurrences[classpath]}"
-            while key in tree:
-                occurrences[classpath] += 1
-                key = f"{classpath}#{occurrences[classpath]}"
-        tree[key] = kwargs
-    return tree
+    entries = enumerate(_stage_sequence(stages, where))
+    return _occurrence_mapping([dict([_stage_entry(s, default_modules, f"{where}[{i}]")]) for i, s in entries], where)
 
 
 def _stage_sequence(stages: object, where: str) -> Sequence[object]:
@@ -292,7 +266,7 @@ def list_components(kind: str) -> "list[Component]":
     """Enumerate the shipped components of one kind, spelled as a YAML config references them.
 
     ``kind`` is ``transform``, ``augmentation``, ``criterion``, ``reduction``, ``scheduler``, ``model`` or
-    ``block`` (plural spellings accepted). Records carry ``name``, ``config_reference``, ``module`` and ``doc``.
+    ``block``. Records carry ``name``, ``config_reference``, ``module`` and ``doc``.
     """
     from konfai.utils.catalog import list_components as _list_components
 
@@ -345,7 +319,7 @@ def _transform_tree(
     dataset_tree: dict[str, object] = {"dataset_filenames": _dataset_filenames(datasets), "groups_src": groups_src}
     if memory_budget is not None:
         dataset_tree["memory_budget"] = memory_budget
-    dataset_tree.update(dict(dataset_options or {}))
+    dataset_tree |= {key: _yaml_safe(value, f"dataset_options.{key}") for key, value in (dataset_options or {}).items()}
     return {
         "Transformer": {
             "name": name,
@@ -498,7 +472,7 @@ def evaluate(
         for output, targets in metrics.items()
     }
     dataset_tree: dict[str, object] = {"dataset_filenames": _dataset_filenames(datasets), "groups_src": groups_src}
-    dataset_tree.update(dict(dataset_options or {}))
+    dataset_tree |= {key: _yaml_safe(value, f"dataset_options.{key}") for key, value in (dataset_options or {}).items()}
     tree = {"Evaluator": {"train_name": name, "metrics": metrics_tree, "Dataset": dataset_tree}}
 
     from konfai.evaluator import build_evaluate
@@ -534,7 +508,7 @@ def _config_copy(config: "Mapping[str, object] | Path | str") -> "dict[str, obje
     if isinstance(config, Mapping):
         # Through _yaml_safe: an np.float64 or Path value fails as a named refusal, not a ruamel error.
         tree = _yaml_safe(dict(config), "config")
-        _anchor_model_paths(tree, Path.cwd())
+        _anchor_model_paths(tree, lambda _: Path.cwd())
         return tree  # type: ignore[return-value]
     from konfai.utils.runtime.environment import register_scratch_config
 
@@ -954,7 +928,7 @@ class PredictionSession:
     config in a workspace of its own, which it may only do holding the lock.
 
     ``incremental`` writes a case's output, where the store holds it, as the boxes where it moved: one prompt after
-    another, the revision is the few voxels the object took or left, and :meth:`RevisedStore.since
+    another, the revision is the few pixels the object took or left, and :meth:`RevisedStore.since
     <konfai.utils.dataset.memory_file.RevisedStore.since>` names them. Where the chain back to the case's grid has a
     window (``Crop`` with ``fill``) and only stages reading their input alone past it, only the tiles of the output
     that read the window are computed, this run's and its base's: outside them, the output is the base's. Any other

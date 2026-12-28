@@ -56,6 +56,7 @@ from konfai.data.transform import (
 )
 from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import PatchError
+from oracle_support import chain_sizer
 
 
 @pytest.fixture
@@ -385,9 +386,9 @@ def _one_row_budget(manager: DatasetManager) -> float:
     """The smallest budget this chain sweeps under: what one row of its landing holds, priced by the
     production rule rather than restated here."""
     segment = (manager.sweep_segments(0) or [])[-1]
-    tile = manager._sweep_shape(segment.landing, segment.plans, 1)
+    tile = chain_sizer(manager, segment.landing, 1, segment.plans).sweep_shape(1)
     depth = sweep_module._sweep_pipeline_depth()
-    return float(manager.sweep_block_bytes(segment.landing, segment.channels, segment.plans, tile, depth))
+    return float(chain_sizer(manager, segment.landing, segment.channels, segment.plans).sweep_block_bytes(tile, depth))
 
 
 def test_the_predicted_read_factor_prices_the_route_not_the_answer(streaming_dataset_stub) -> None:
@@ -670,3 +671,23 @@ def test_a_sequential_reader_cuts_its_patches_from_slabs(build_streaming_manager
                 np.testing.assert_allclose(a.numpy(), b.numpy(), atol=atol)
         assert replays["count"] < replayed_alone
         assert not plain._landed_slabs
+
+
+def test_a_sequential_slab_holds_whole_patches_within_its_bounds(build_streaming_manager, monkeypatch) -> None:
+    # 160 rows stored land as 80 of 256 bytes: each lands from two stored rows, held twice, 1024 bytes.
+    volume = np.zeros((1, 160, 8, 8), dtype=np.float32)
+    manager = build_streaming_manager(volume, [Resample(shape=[80, 8, 8])], [4, 8, 8])
+
+    def rows(index: int = 0) -> slice:
+        return manager._slab_target(index, 0, True)[0]
+
+    assert rows() == slice(0, 80), "a case under the bounds is one slab, however many rows it has"
+    monkeypatch.setattr("konfai.data.patching.manager._SLAB_BYTES", 22 * 256)
+    assert rows() == slice(0, 20), "no row past the last patch the slab holds whole"
+    assert rows(18) == slice(72, 80)
+    monkeypatch.setattr("konfai.data.patching.manager.rank_budget_bytes", lambda: 13 * 1024 / 0.35 + 1)
+    assert rows() == slice(0, 12), "what a slab reads stays in the budget's share"
+    monkeypatch.setattr(manager, "shapes", manager.shapes * 2)
+    assert rows() == slice(0, 8), "the copies of a case share the bound"
+    monkeypatch.setattr("konfai.data.patching.manager.rank_budget_bytes", lambda: 1.0)
+    assert rows() == slice(0, 4), "never less than the patch"

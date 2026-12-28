@@ -22,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from konfai.utils.dataset import read_landmarks
+from konfai.utils.dataset import read_landmarks, write_landmarks
 from konfai.utils.errors import DatasetManagerError
 
 _POINTS = np.array([[1.5, -2.0, 3.0], [-10.0, 20.0, -30.25]])
@@ -40,6 +40,12 @@ def _fcsv(path: Path, system: str | None, points: np.ndarray, trailer: str = "")
 
 def test_blank_lines_are_skipped(tmp_path: Path) -> None:
     np.testing.assert_array_equal(read_landmarks(_fcsv(tmp_path / "p.fcsv", "LPS", _POINTS, "\n\n"))[0], _POINTS)
+
+
+def test_a_label_is_written_and_read_in_utf_8_whatever_the_locale(tmp_path: Path, ascii_locale) -> None:
+    write_landmarks(_POINTS, tmp_path / "p.fcsv", ["fémur", "Ángulo"])
+    assert "fémur" in (tmp_path / "p.fcsv").read_text(encoding="utf-8")
+    assert read_landmarks(tmp_path / "p.fcsv")[1] == ["fémur", "Ángulo"]
 
 
 def test_a_record_of_fewer_than_three_coordinates_is_refused(tmp_path: Path) -> None:

@@ -84,13 +84,9 @@ def _evaluating(model: torch.nn.Module) -> Iterator[None]:
 def _untraced_tensors(model: torch.nn.Module, leaves: list[torch.nn.Module]) -> list[str]:
     """Return the names of the model's parameters/buffers that no traced leaf owns: a module that owns
     parameters and has children (``MultiheadAttention``), or a leaf the forward does not reach."""
-    covered: set[int] = set()
-    for leaf in leaves:
-        covered.update(id(tensor) for tensor in leaf.parameters())
-        covered.update(id(tensor) for tensor in leaf.buffers())
-    return [name for name, tensor in model.named_parameters() if id(tensor) not in covered] + [
-        name for name, tensor in model.named_buffers() if id(tensor) not in covered
-    ]
+    covered = {id(tensor) for leaf in leaves for tensor in (*leaf.parameters(), *leaf.buffers())}
+    named = (*model.named_parameters(), *model.named_buffers())
+    return [name for name, tensor in named if id(tensor) not in covered]
 
 
 def transfer_weights_by_execution_order(
@@ -255,12 +251,9 @@ class PretrainedFrom:
                 "builder names the reference class ('monai.networks.nets:UNet'), checkpoint its weights"
                 " (a state_dict .pt, or a checkpoint dict with a 'state_dict' entry).",
             )
-        from konfai.utils.utils import get_module
+        from konfai.utils.utils import get_module, module_attribute
 
-        module, name = get_module(self.builder, "torch.nn")
-        reference_class = getattr(module, name, None)
-        if reference_class is None:
-            raise ConfigError(f"Model.pretrained_from.builder: '{name}' does not exist in '{module.__name__}'.")
+        reference_class = module_attribute(*get_module(self.builder, "torch.nn"))
         try:
             reference = reference_class(**(self.args or {}))
         except TypeError as error:

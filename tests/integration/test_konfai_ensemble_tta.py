@@ -35,7 +35,15 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from harness import TTA_AUGMENTATIONS_BLOCK, prepare_experiment_dir, replace_once, run_workflow, write_image
+from harness import (
+    TTA_AUGMENTATIONS_BLOCK,
+    case_names,
+    prediction_path,
+    prepare_experiment_dir,
+    replace_once,
+    run_workflow,
+    write_image,
+)
 
 pytestmark = pytest.mark.integration
 
@@ -59,7 +67,7 @@ import konfai.predictor.loop as predictor_loop
 import konfai.utils.vram as vram_module
 from konfai.network.network import Network
 from konfai.predictor import build_predict, predict
-from konfai.trainer import train
+from harness import train_once
 
 
 def perturb_checkpoint(source: Path, destination: Path, delta: float = 0.25) -> None:
@@ -96,20 +104,7 @@ def run_prediction(models, prediction_file: Path, predictions_dir: Path) -> None
 
 def main() -> None:
     root = Path.cwd()
-    train(
-        overwrite=True,
-        gpu=[],
-        cpu=1,
-        quiet=True,
-        tensorboard=False,
-        config=root / "Config.yml",
-        checkpoints_dir=root / "Checkpoints",
-        statistics_dir=root / "Statistics",
-    )
-    checkpoints = sorted((root / "Checkpoints" / "__TRAIN_NAME__").glob("*.pt"))
-    if not checkpoints:
-        raise RuntimeError("no checkpoints produced")
-    member_a = checkpoints[-1]
+    member_a = train_once(root, "__TRAIN_NAME__")
     member_b = root / "member_b.pt"
     perturb_checkpoint(member_a, member_b)
     run_prediction([member_a], root / "Prediction.yml", root / "Predictions_single_a")
@@ -119,7 +114,8 @@ def main() -> None:
     run_prediction([member_a, member_b], root / "PredictionSqueezeSum.yml", root / "Predictions_squeeze_sum")
 
     # The same ensembles with their members resident, the rank run IN-PROCESS so the stubs stay visible:
-    # the room is stubbed (a CPU run), the loads counted, and the last run's first attempt runs out of memory.
+    # the room is stubbed (a CPU run), the loads counted, and the last run's first attempt runs out of memory at its
+    # second batch.
     os.environ["KONFAI_OVERWRITE"] = "True"
     os.environ["KONFAI_VERBOSE"] = "False"
     vram_module.resident_room = lambda device: float("inf")
@@ -135,9 +131,10 @@ def main() -> None:
 
 
 def run_resident(models, prediction_file: Path, predictions_dir: Path, oom_first: bool) -> dict:
-    """One in-process prediction: the member loads it made and, per attempt, whether its members were resident."""
-    loads, attempts = [], []
-    load, run = Network.load, predictor_loop._Predictor.run
+    """One in-process prediction: the member loads it made and, per attempt, whether its members were resident and
+    the cases it ran."""
+    loads, attempts, cases = [], [], []
+    load, run, step = Network.load, predictor_loop._Predictor.run, predictor_loop._Predictor._step
 
     def counted_load(self, *args, **kwargs):
         loads.append(self.get_name())
@@ -145,19 +142,25 @@ def run_resident(models, prediction_file: Path, predictions_dir: Path, oom_first
 
     def recorded_run(self):
         attempts.append(getattr(self.model_composite.module, "_resident", None) is not None)
-        if oom_first and len(attempts) == 1:
-            raise torch.cuda.OutOfMemoryError("forced OOM: pretend the resident members leave no room")
+        cases.append([])
         return run(self)
 
+    def recorded_step(self, batch_sample):
+        if oom_first and len(attempts) == 1 and cases[0]:
+            raise torch.cuda.OutOfMemoryError("forced OOM: pretend the resident members leave no room")
+        cases[-1] = list(dict.fromkeys([*cases[-1], *next(iter(batch_sample.values())).name]))
+        return step(self, batch_sample)
+
     Network.load, predictor_loop._Predictor.run = counted_load, recorded_run
+    predictor_loop._Predictor._step = recorded_step
     try:
         predictor = build_predict(models=models, prediction_file=prediction_file, predictions_dir=predictions_dir)
         with predictor as configured:
             configured.setup(1)
             configured(0)
     finally:
-        Network.load, predictor_loop._Predictor.run = load, run
-    return {"loads": len(loads), "attempts": attempts}
+        Network.load, predictor_loop._Predictor.run, predictor_loop._Predictor._step = load, run, step
+    return {"loads": len(loads), "attempts": attempts, "cases": cases}
 
 
 if __name__ == "__main__":
@@ -180,7 +183,7 @@ def _write_tta_prediction_configs(experiment_dir: Path, dataset_dir: Path) -> No
     # The 2-D model on the middle slices, which the input chain squeezes, its two members concatenated and summed: the
     # stack then has as many axes as the cases' header names.
     slices = experiment_dir / "Slices"
-    for case in _case_names(dataset_dir):
+    for case in case_names(dataset_dir):
         (slices / case).mkdir(parents=True)
         mr = SimpleITK.GetArrayFromImage(SimpleITK.ReadImage(str(dataset_dir / case / "MR.mha")))
         write_image(slices / case / "MR.mha", mr[1:2], SimpleITK.sitkFloat32)
@@ -221,15 +224,8 @@ def ensemble_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
     }
 
 
-def _case_names(dataset_dir: Path) -> list[str]:
-    names = sorted(path.name for path in dataset_dir.iterdir() if path.is_dir())
-    assert names, "synthetic dataset is empty"
-    return names
-
-
 def _read_prediction(predictions_dir: Path, case: str) -> np.ndarray:
-    path = predictions_dir / TRAIN_NAME / "Dataset" / case / "sCT.mha"
-    assert path.exists(), f"missing prediction output: {path}"
+    path = prediction_path(predictions_dir, TRAIN_NAME, case)
     return SimpleITK.GetArrayFromImage(SimpleITK.ReadImage(str(path))).astype(np.float64)
 
 
@@ -240,7 +236,7 @@ def test_ensemble_tta_prediction_completes_for_every_case(ensemble_experiment: d
     augmentation indices, so a TTA pipeline that crashes or never emits the augmented branch
     leaves no output file at all.
     """
-    for case in _case_names(ensemble_experiment["dataset_dir"]):
+    for case in case_names(ensemble_experiment["dataset_dir"]):
         ensemble = _read_prediction(ensemble_experiment["ensemble"], case)
         assert ensemble.shape == (3, 16, 16), case
         assert np.isfinite(ensemble).all(), case
@@ -252,7 +248,7 @@ def test_ensemble_tta_prediction_completes_for_every_case(ensemble_experiment: d
 
 def test_ensemble_mean_combines_both_members_with_identity_tta(ensemble_experiment: dict[str, Path]) -> None:
     """The ensemble output is the mean of both members, with the flip TTA exactly inverted."""
-    for case in _case_names(ensemble_experiment["dataset_dir"]):
+    for case in case_names(ensemble_experiment["dataset_dir"]):
         single_a = _read_prediction(ensemble_experiment["single_a"], case)
         single_b = _read_prediction(ensemble_experiment["single_b"], case)
         ensemble = _read_prediction(ensemble_experiment["ensemble"], case)
@@ -280,7 +276,7 @@ def test_tta_branches_are_materialized_by_concat_sum_reduction(ensemble_experime
     were silently dropped (T=1), the output would be ``(A + B) / 2`` instead: off by a
     factor of two, far outside the tolerance.
     """
-    for case in _case_names(ensemble_experiment["dataset_dir"]):
+    for case in case_names(ensemble_experiment["dataset_dir"]):
         single_a = _read_prediction(ensemble_experiment["single_a"], case)
         single_b = _read_prediction(ensemble_experiment["single_b"], case)
         summed = _read_prediction(ensemble_experiment["ensemble_sum"], case)
@@ -296,7 +292,7 @@ def test_a_sum_folds_the_concat_stack_of_a_case_squeezed_short_of_its_header(
 ) -> None:
     """A ``Concat`` of two members on a case the input chain squeezed to the model's two axes has as many axes as the
     case's header names; ``Sum`` still takes the stack's axis away: one slice holding ``A + B``."""
-    for case in _case_names(ensemble_experiment["dataset_dir"]):
+    for case in case_names(ensemble_experiment["dataset_dir"]):
         path = ensemble_experiment["squeeze_sum"] / TRAIN_NAME / "Dataset" / case / "sCT.mha"
         image = SimpleITK.ReadImage(str(path))
         assert (image.GetSize(), image.GetNumberOfComponentsPerPixel()) == ((16, 16, 1), 1), case
@@ -311,9 +307,10 @@ def test_resident_members_load_once_and_predict_the_reloading_bits(ensemble_expe
     """Kept resident, each member loads once per run instead of once per batch, and the Mean and the
     Concat-summed predictions are the reloading runs' to the bit."""
     record = json.loads((ensemble_experiment["experiment_dir"] / "resident.json").read_text(encoding="utf-8"))
-    assert record["mean"] == {"loads": 2, "attempts": [True]}
-    assert record["sum"] == {"loads": 2, "attempts": [True]}
-    for case in _case_names(ensemble_experiment["dataset_dir"]):
+    names = case_names(ensemble_experiment["dataset_dir"])
+    assert record["mean"] == {"loads": 2, "attempts": [True], "cases": [names]}
+    assert record["sum"] == {"loads": 2, "attempts": [True], "cases": [names]}
+    for case in names:
         for resident, reference in (("resident", "ensemble"), ("resident_sum", "ensemble_sum")):
             np.testing.assert_array_equal(
                 _read_prediction(ensemble_experiment[resident], case),
@@ -323,10 +320,14 @@ def test_resident_members_load_once_and_predict_the_reloading_bits(ensemble_expe
 
 
 def test_an_ensemble_out_of_memory_restarts_with_its_members_reloaded(ensemble_experiment: dict[str, Path]) -> None:
-    """Out of memory with its members resident, a rank restarts as a reloading ensemble does, to the same bits."""
+    """Out of memory with its members resident, a rank restarts as a reloading ensemble does, on the cases it had not
+    written, to the same bits."""
     record = json.loads((ensemble_experiment["experiment_dir"] / "resident.json").read_text(encoding="utf-8"))
     assert record["oom"]["attempts"] == [True, False]
-    for case in _case_names(ensemble_experiment["dataset_dir"]):
+    names = case_names(ensemble_experiment["dataset_dir"])
+    began, again = record["oom"]["cases"]
+    assert again and began[0] not in again and sorted({*began, *again}) == names
+    for case in names:
         np.testing.assert_array_equal(
             _read_prediction(ensemble_experiment["resident_oom"], case),
             _read_prediction(ensemble_experiment["ensemble"], case),

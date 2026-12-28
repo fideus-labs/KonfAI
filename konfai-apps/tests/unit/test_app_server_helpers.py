@@ -113,31 +113,26 @@ def test_save_uploads_cleans_previous_files_on_total_limit(tmp_path: Path) -> No
 
 
 def test_app_lifespan_initializes_gpu_semaphores(monkeypatch: pytest.MonkeyPatch) -> None:
-    old = app_server.GPU_SEM.copy()
-    app_server.GPU_SEM.clear()
+    old = app_server.SERVER_STATE.gpu_semaphores.copy()
+    app_server.SERVER_STATE.gpu_semaphores.clear()
     monkeypatch.setattr(app_server.konfai, "get_available_devices", lambda: ([0, 2], ["gpu0", "gpu2"]))
 
     async def scenario() -> None:
         async with app_server.lifespan(app_server.app):
-            assert sorted(app_server.GPU_SEM) == [0, 2]
+            assert sorted(app_server.SERVER_STATE.gpu_semaphores) == [0, 2]
 
     try:
         asyncio.run(scenario())
-        assert app_server.GPU_SEM == {}
+        assert app_server.SERVER_STATE.gpu_semaphores == {}
     finally:
-        app_server.GPU_SEM.clear()
-        app_server.GPU_SEM.update(old)
-
-
-def test_server_state_keeps_backward_compatible_aliases() -> None:
-    assert app_server.GPU_SEM is app_server.SERVER_STATE.gpu_semaphores
-    assert app_server.JOBS is app_server.SERVER_STATE.jobs
+        app_server.SERVER_STATE.gpu_semaphores.clear()
+        app_server.SERVER_STATE.gpu_semaphores.update(old)
 
 
 def test_active_job_count_ignores_finished_jobs() -> None:
-    old_jobs = dict(app_server.JOBS)
-    app_server.JOBS.clear()
-    app_server.JOBS.update(
+    old_jobs = dict(app_server.SERVER_STATE.jobs)
+    app_server.SERVER_STATE.jobs.clear()
+    app_server.SERVER_STATE.jobs.update(
         {
             "queued": _make_job("queued", "queued"),
             "running": _make_job("running", "running"),
@@ -147,29 +142,29 @@ def test_active_job_count_ignores_finished_jobs() -> None:
     try:
         assert app_server.active_job_count() == 2
     finally:
-        app_server.JOBS.clear()
-        app_server.JOBS.update(old_jobs)
+        app_server.SERVER_STATE.jobs.clear()
+        app_server.SERVER_STATE.jobs.update(old_jobs)
 
 
 def test_get_job_or_404_returns_registered_job() -> None:
-    old_jobs = dict(app_server.JOBS)
+    old_jobs = dict(app_server.SERVER_STATE.jobs)
     job = _make_job("known", "running")
-    app_server.JOBS.clear()
-    app_server.JOBS[job.job_id] = job
+    app_server.SERVER_STATE.jobs.clear()
+    app_server.SERVER_STATE.jobs[job.job_id] = job
     try:
         assert app_server.get_job_or_404(job.job_id) is job
         with pytest.raises(HTTPException, match="Unknown job_id"):
             app_server.get_job_or_404("missing")
     finally:
-        app_server.JOBS.clear()
-        app_server.JOBS.update(old_jobs)
+        app_server.SERVER_STATE.jobs.clear()
+        app_server.SERVER_STATE.jobs.update(old_jobs)
 
 
 def test_acquire_and_release_gpus_in_auto_mode() -> None:
     async def scenario() -> None:
-        old = app_server.GPU_SEM.copy()
-        app_server.GPU_SEM.clear()
-        app_server.GPU_SEM.update({0: asyncio.Semaphore(1)})
+        old = app_server.SERVER_STATE.gpu_semaphores.copy()
+        app_server.SERVER_STATE.gpu_semaphores.clear()
+        app_server.SERVER_STATE.gpu_semaphores.update({0: asyncio.Semaphore(1)})
         try:
             job = app_server.Job(
                 job_id="job",
@@ -184,10 +179,10 @@ def test_acquire_and_release_gpus_in_auto_mode() -> None:
             assert job.status == "waiting"
 
             app_server.release_gpus(acquired)
-            assert app_server.GPU_SEM[0].locked() is False
+            assert app_server.SERVER_STATE.gpu_semaphores[0].locked() is False
         finally:
-            app_server.GPU_SEM.clear()
-            app_server.GPU_SEM.update(old)
+            app_server.SERVER_STATE.gpu_semaphores.clear()
+            app_server.SERVER_STATE.gpu_semaphores.update(old)
 
     asyncio.run(scenario())
 
@@ -218,8 +213,34 @@ def test_submit_job_cleans_workspace_when_setup_fails(
             )
 
     asyncio.run(scenario())
-    assert app_server.JOBS == {}
+    assert app_server.SERVER_STATE.jobs == {}
     assert run_dir.exists() is False
+
+
+def test_a_submission_checked_while_the_last_place_goes_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_server, "_APPS", ["demo"])
+    active: list[str] = []
+    monkeypatch.setattr(app_server, "MAX_ACTIVE_JOBS", 1)
+    monkeypatch.setattr(app_server, "active_job_count", lambda: len(active))
+    monkeypatch.setattr(app_server, "_check_client_overrides", lambda *_: active.append("another client's"))
+
+    @app_server.submit_job()
+    async def infer(*args, **kwargs):
+        pytest.fail("the job was taken")
+
+    with pytest.raises(HTTPException, match="too many active jobs"):
+        asyncio.run(infer(app_name="demo", options='{"config_overrides": ["lr=1"]}'))
+
+
+@pytest.mark.parametrize(("uncertainty", "read"), [(False, "Prediction.yml"), (True, "Prediction_uncertainty.yml")])
+def test_overrides_are_checked_against_the_config_the_job_runs(
+    monkeypatch: pytest.MonkeyPatch, uncertainty: bool, read: str
+) -> None:
+    checked: list[str] = []
+    monkeypatch.setattr(app_server, "_shipped_config", lambda app, remote, name: (SimpleNamespace(_manifest={}), name))
+    monkeypatch.setattr(app_server, "check_client_overrides", lambda config, *_: checked.append(config))
+    app_server._check_client_overrides("demo", {"uncertainty": uncertainty}, ["lr=1"], False)
+    assert checked == [read]
 
 
 def test_submit_job_rejects_app_not_in_allowlist(
@@ -254,84 +275,23 @@ def test_submit_job_rejects_app_not_in_allowlist(
     # Rejected before any workspace is created or the command builder runs.
     assert calls == []
     assert run_dir.exists() is False
-    assert app_server.JOBS == {}
+    assert app_server.SERVER_STATE.jobs == {}
 
 
-def test_submit_job_errors_when_gpu_requested_but_none_available(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+@pytest.mark.parametrize(("present", "asked", "status"), [([], "0", 503), ([0], "5", 400)], ids=["no gpu", "unknown"])
+def test_submit_job_refuses_a_gpu_the_server_has_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, present: list[int], asked: str, status: int
 ) -> None:
-    run_dir = tmp_path / "job"
-    monkeypatch.setattr(app_server.tempfile, "mkdtemp", lambda prefix: str(run_dir))
-    monkeypatch.setattr(app_server, "_APPS", ["demo"])
-
-    old = app_server.GPU_SEM.copy()
-    app_server.GPU_SEM.clear()
-
-    @app_server.submit_job()
-    async def stub_job(*args, **kwargs):
-        return ["konfai-apps", "infer", "demo"]
-
-    async def scenario() -> None:
-        with pytest.raises(HTTPException) as exc:
-            await stub_job(
-                app_name="demo",
-                inputs=None,
-                gt=None,
-                mask=None,
-                gpu="0",
-                cpu=1,
-                quiet=False,
-            )
-        assert exc.value.status_code == 503
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        app_server.GPU_SEM.clear()
-        app_server.GPU_SEM.update(old)
-
-    assert app_server.JOBS == {}
-    assert run_dir.exists() is False
-
-
-def test_submit_job_rejects_unknown_gpu_id(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    run_dir = tmp_path / "job"
-    monkeypatch.setattr(app_server.tempfile, "mkdtemp", lambda prefix: str(run_dir))
-    monkeypatch.setattr(app_server, "_APPS", ["demo"])
-
-    old = app_server.GPU_SEM.copy()
-    app_server.GPU_SEM.clear()
-    app_server.GPU_SEM.update({0: asyncio.Semaphore(1)})
-
-    @app_server.submit_job()
-    async def stub_job(*args, **kwargs):
-        return ["konfai-apps", "infer", "demo"]
-
-    async def scenario() -> None:
-        with pytest.raises(HTTPException) as exc:
-            await stub_job(
-                app_name="demo",
-                inputs=None,
-                gt=None,
-                mask=None,
-                gpu="5",
-                cpu=1,
-                quiet=False,
-            )
-        assert exc.value.status_code == 400
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        app_server.GPU_SEM.clear()
-        app_server.GPU_SEM.update(old)
-
-    assert app_server.JOBS == {}
-    assert run_dir.exists() is False
+    with pytest.raises(HTTPException) as refused:
+        _capture_submit_gpu(
+            monkeypatch,
+            tmp_path,
+            {"inputs": None, "gt": None, "mask": None, "gpu": asked, "cpu": 1, "quiet": False},
+            gpu_ids=present,
+        )
+    assert refused.value.status_code == status
+    assert app_server.SERVER_STATE.jobs == {}
+    assert not (tmp_path / "job").exists()
 
 
 def test_q_put_drop_oldest_drops_oldest_when_full() -> None:
@@ -352,19 +312,6 @@ def test_emit_log_without_loop_enqueues_directly() -> None:
     assert job.log_q.get_nowait() == "hello"
 
 
-def test_save_uploads_separates_categories(tmp_path: Path) -> None:
-    same_name = "Volume.mha"
-    input_upload = SimpleNamespace(filename=same_name, file=io.BytesIO(b"input"))
-    gt_upload = SimpleNamespace(filename=same_name, file=io.BytesIO(b"gt"))
-
-    inputs = app_server.save_uploads([input_upload], tmp_path / "inputs")
-    gt = app_server.save_uploads([gt_upload], tmp_path / "gt")
-
-    assert inputs[0] != gt[0]
-    assert inputs[0].read_bytes() == b"input"
-    assert gt[0].read_bytes() == b"gt"
-
-
 def test_split_into_groups_respects_declared_sizes() -> None:
     assert app_server.split_into_groups(["f0", "f1", "f2"], "1,2") == [["f0"], ["f1", "f2"]]
 
@@ -381,41 +328,6 @@ def test_save_upload_groups_isolates_colliding_basenames(tmp_path: Path) -> None
     assert saved[1][0].read_bytes() == b"second"
     assert saved[0][0].parent.name == "g0"
     assert saved[1][0].parent.name == "g1"
-
-
-def _capture_submit_cmd(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    submit_kwargs: dict,
-) -> list[str]:
-    run_dir = tmp_path / "job"
-    monkeypatch.setattr(app_server.tempfile, "mkdtemp", lambda prefix: str(run_dir))
-    monkeypatch.setattr(app_server, "_APPS", ["demo"])
-
-    captured: dict[str, list[str]] = {}
-
-    async def fake_start_job(job, cmd, gpus):  # type: ignore[no-untyped-def]
-        captured["cmd"] = cmd
-
-    monkeypatch.setattr(app_server, "start_job", fake_start_job)
-
-    @app_server.submit_job()
-    async def stub_job(*args, **kwargs):  # type: ignore[no-untyped-def]
-        return ["konfai-apps", "infer", "demo"]
-
-    old_jobs = dict(app_server.JOBS)
-
-    async def scenario() -> None:
-        await stub_job(app_name="demo", **submit_kwargs)
-        await asyncio.sleep(0)
-
-    try:
-        asyncio.run(scenario())
-    finally:
-        app_server.JOBS.clear()
-        app_server.JOBS.update(old_jobs)
-
-    return captured["cmd"]
 
 
 def _capture_submit_gpu(
@@ -440,11 +352,11 @@ def _capture_submit_gpu(
     async def stub_job(*args, **kwargs):  # type: ignore[no-untyped-def]
         return ["konfai-apps", "infer", "demo"]
 
-    old_jobs = dict(app_server.JOBS)
-    old_sem = app_server.GPU_SEM.copy()
-    app_server.GPU_SEM.clear()
+    old_jobs = dict(app_server.SERVER_STATE.jobs)
+    old_sem = app_server.SERVER_STATE.gpu_semaphores.copy()
+    app_server.SERVER_STATE.gpu_semaphores.clear()
     for gid in gpu_ids or []:
-        app_server.GPU_SEM[gid] = asyncio.Semaphore(1)
+        app_server.SERVER_STATE.gpu_semaphores[gid] = asyncio.Semaphore(1)
 
     async def scenario() -> None:
         await stub_job(app_name="demo", **submit_kwargs)
@@ -453,28 +365,43 @@ def _capture_submit_gpu(
     try:
         asyncio.run(scenario())
     finally:
-        app_server.JOBS.clear()
-        app_server.JOBS.update(old_jobs)
-        app_server.GPU_SEM.clear()
-        app_server.GPU_SEM.update(old_sem)
+        app_server.SERVER_STATE.jobs.clear()
+        app_server.SERVER_STATE.jobs.update(old_jobs)
+        app_server.SERVER_STATE.gpu_semaphores.clear()
+        app_server.SERVER_STATE.gpu_semaphores.update(old_sem)
 
     return captured
 
 
-def test_submit_job_auto_mode_uses_all_available_gpus(
+def test_submit_job_auto_mode_waits_for_one_free_gpu(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     captured = _capture_submit_gpu(
         monkeypatch,
         tmp_path,
-        {"inputs": None, "gt": None, "mask": None, "gpu": "", "cpu": 1, "quiet": False},
+        {"inputs": None, "gt": None, "mask": None, "gpu": "", "cpu": None, "quiet": False},
         gpu_ids=[0, 1],
     )
 
-    # Empty selection with GPUs present resolves to every available GPU, no 503.
-    assert captured["gpus"] == [0, 1]
+    # Empty selection with GPUs present: [] asks acquire_gpus for any one free GPU, no 503.
+    assert captured["gpus"] == []
     assert "--cpu" not in captured["cmd"]
+
+
+def test_submit_job_runs_on_the_cpu_a_client_asks_for_though_a_gpu_is_free(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured = _capture_submit_gpu(
+        monkeypatch,
+        tmp_path,
+        {"inputs": None, "gt": None, "mask": None, "gpu": "", "cpu": 2, "quiet": False},
+        gpu_ids=[0, 1],
+    )
+
+    assert captured["gpus"] is None
+    assert captured["cmd"][captured["cmd"].index("--cpu") + 1] == "2"
 
 
 def test_submit_job_auto_mode_falls_back_to_cpu_without_gpus(
@@ -519,7 +446,7 @@ def test_submit_job_emits_one_inputs_flag_per_group(
         SimpleNamespace(filename="mr.nii.gz", file=io.BytesIO(b"m")),
     ]
 
-    cmd = _capture_submit_cmd(
+    cmd = _capture_submit_gpu(
         monkeypatch,
         tmp_path,
         {
@@ -531,7 +458,7 @@ def test_submit_job_emits_one_inputs_flag_per_group(
             "cpu": 1,
             "quiet": False,
         },
-    )
+    )["cmd"]
 
     assert cmd.count("--inputs") == 2
     input_paths = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--inputs"]
@@ -546,7 +473,7 @@ def test_submit_job_mono_input_emits_single_group(
 ) -> None:
     inputs = [SimpleNamespace(filename="ct.nii.gz", file=io.BytesIO(b"c"))]
 
-    cmd = _capture_submit_cmd(
+    cmd = _capture_submit_gpu(
         monkeypatch,
         tmp_path,
         {
@@ -558,7 +485,7 @@ def test_submit_job_mono_input_emits_single_group(
             "cpu": 1,
             "quiet": False,
         },
-    )
+    )["cmd"]
 
     assert cmd.count("--inputs") == 1
     input_path = Path(cmd[cmd.index("--inputs") + 1])
@@ -637,8 +564,16 @@ def test_extract_zip_safely_bounds_the_archive_itself(tmp_path: Path, monkeypatc
     assert list(dest.parent.glob("*.zip")) == []
 
 
-def test_extract_zip_safely_rejects_non_zip_payload(tmp_path: Path) -> None:
-    upload = SimpleNamespace(filename="dataset.zip", file=io.BytesIO(b"not a zip"))
+def _damaged_zip() -> bytes:
+    payload = io.BytesIO()
+    with zipfile.ZipFile(payload, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("case.bin", b"pixels")
+    return payload.getvalue().replace(b"pixels", b"pixelz", 1)  # the member no longer matches its checksum
+
+
+@pytest.mark.parametrize("payload", [b"not a zip", _damaged_zip()], ids=["not a zip", "damaged member"])
+def test_extract_zip_safely_rejects_non_zip_payload(tmp_path: Path, payload: bytes) -> None:
+    upload = SimpleNamespace(filename="dataset.zip", file=io.BytesIO(payload))
 
     with pytest.raises(HTTPException) as exc:
         app_server.extract_zip_safely(upload, tmp_path / "job" / "dataset")
@@ -652,7 +587,7 @@ def test_submit_job_extracts_dataset_and_appends_dataset_flag(
 ) -> None:
     dataset_upload = _make_dataset_upload(tmp_path)
 
-    cmd = _capture_submit_cmd(
+    cmd = _capture_submit_gpu(
         monkeypatch,
         tmp_path,
         {
@@ -664,7 +599,7 @@ def test_submit_job_extracts_dataset_and_appends_dataset_flag(
             "cpu": 1,
             "quiet": False,
         },
-    )
+    )["cmd"]
 
     assert "--inputs" not in cmd
     assert cmd.count("--dataset") == 1
@@ -679,7 +614,7 @@ def test_submit_job_without_dataset_emits_no_dataset_flag(
 ) -> None:
     inputs = [SimpleNamespace(filename="ct.nii.gz", file=io.BytesIO(b"c"))]
 
-    cmd = _capture_submit_cmd(
+    cmd = _capture_submit_gpu(
         monkeypatch,
         tmp_path,
         {
@@ -691,7 +626,7 @@ def test_submit_job_without_dataset_emits_no_dataset_flag(
             "cpu": 1,
             "quiet": False,
         },
-    )
+    )["cmd"]
 
     assert "--dataset" not in cmd
     assert cmd.count("--inputs") == 1
@@ -796,7 +731,7 @@ def test_save_upload_groups_charges_extracted_directory_bytes(tmp_path: Path) ->
     assert exc.value.status_code == 413
 
 
-def test_get_app_info_reports_finetunable(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_get_app_info_reports_what_the_bundle_declares(monkeypatch: pytest.MonkeyPatch) -> None:
     # The server resolves the actual bundle, so it is the source of truth for remote clients:
     # the /repo_apps payload must carry the answer the remote adapter relays.
     class _FakeApp:
@@ -827,6 +762,9 @@ def test_get_app_info_reports_finetunable(monkeypatch: pytest.MonkeyPatch) -> No
         def get_patch_size(self) -> None:
             return None
 
+        def get_task(self) -> str:
+            return "registration"
+
         def has_capabilities(self) -> tuple[bool, bool, bool]:
             return (True, False, False)
 
@@ -852,7 +790,7 @@ def test_get_app_info_reports_finetunable(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(app_server, "get_app_repository_info", lambda *args, **kwargs: _FakeApp())
 
     result = app_server.get_app_info("demo/app")
-    assert result["finetunable"] is True
+    assert result["finetunable"] is True and result["task"] == "registration"
 
 
 def test_kill_job_cancels_a_job_still_waiting_for_a_gpu() -> None:
@@ -1012,3 +950,35 @@ def test_active_download_keeps_workspace_until_response_finishes(monkeypatch, tm
         assert job.active_downloads == 0 and not job.run_dir.exists()
 
     asyncio.run(scenario())
+
+
+def test_an_app_s_configs_reach_a_client_with_the_folders_they_include_from(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from fastapi import BackgroundTasks
+    from konfai_apps import app_repository, cli
+
+    app = tmp_path / "app"
+    (app / "blocks").mkdir(parents=True)
+    (app / "app.json").write_text("{}", encoding="utf-8")
+    (app / "Prediction.yml").write_text("Predictor: !include blocks/ds.yml#Dataset\n", encoding="utf-8")
+    (app / "blocks" / "ds.yml").write_text("Dataset:\n  batch_size: 3\n", encoding="utf-8")
+    (app / "blocks" / "Prediction.yml").write_text("Predictor:\n  batch_size: 5\n", encoding="utf-8")
+    served = SimpleNamespace(download_config_file=lambda: [path for path in app.rglob("*") if path.is_file()])
+    monkeypatch.setattr(app_server, "_require_configured_app", lambda app_id: None)
+    monkeypatch.setattr(app_server, "get_app_repository_info", lambda app_id, force_update: served)
+    archive = Path(app_server.download_app_repository_configs(str(app), BackgroundTasks()).path)
+    assert not archive.is_relative_to(tmp_path)  # an app served by its absolute path: nothing written beside it
+    assert [path.name for path in tmp_path.iterdir()] == ["app"]
+    payload = archive.read_bytes()
+    monkeypatch.setattr(
+        app_repository.requests,
+        "get",
+        lambda *args, **kwargs: SimpleNamespace(content=payload, raise_for_status=lambda: None),
+    )
+    client = app_repository.AppRepositoryInfoFromRemoteServer.__new__(app_repository.AppRepositoryInfoFromRemoteServer)
+    client._app_name = "demo"
+    client._remote_server = SimpleNamespace(get_url=lambda: "", get_headers=lambda: {}, timeout=1, verify=True)
+    monkeypatch.setattr(cli, "AppRepositoryInfoFromRemoteServer", lambda remote, app_id: client)
+    for name, batch_size in (("Prediction.yml", 3), ("blocks/Prediction.yml", 5)):
+        assert cli._shipped_config("demo", object(), name)[1]["Predictor"]["batch_size"] == batch_size

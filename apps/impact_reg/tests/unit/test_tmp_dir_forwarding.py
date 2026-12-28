@@ -102,8 +102,8 @@ def test_uncertainty_stages_inside_the_callers_tmp_dir(tmp_path: Path, write_pre
     run is done. The spread map is the deliverable, under <output>/<case>/Uncertainty/Map/."""
     from konfai_apps.ensemble import combine
 
-    _, first = write_preset_output(tmp_path / "a")
-    _, second = write_preset_output(tmp_path / "b")
+    first = write_preset_output(tmp_path / "a")
+    second = write_preset_output(tmp_path / "b")
     stack = tmp_path / "ensemble" / "P000" / "InferenceStack.mha"
     combine([first, second], "Mean", tmp_path / "ensemble" / "P000" / first.name, "mha", stack)
     staging = tmp_path / "staging"

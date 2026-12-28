@@ -95,11 +95,6 @@ def same_grid(a: Grid, b: Grid) -> bool:
 # ------------------------------------------------------------------------------------------ boxes
 
 
-def box(low_xyz: object, high_xyz: object) -> WorldBox:
-    low, high = np.asarray(low_xyz, dtype=np.float64), np.asarray(high_xyz, dtype=np.float64)
-    return WorldBox(np.minimum(low, high), np.maximum(low, high))
-
-
 def box_around(center_xyz: object, size_mm: object) -> WorldBox:
     center = np.asarray(center_xyz, dtype=np.float64)
     half = np.broadcast_to(np.asarray(size_mm, dtype=np.float64), (3,)) / 2
@@ -111,7 +106,8 @@ def box_from_dict(value: object) -> WorldBox:
     if isinstance(value, dict):
         value = {str(key).removesuffix("_mm"): v for key, v in value.items() if v is not None}
         if "min" in value and "max" in value:
-            return box(_triple(value["min"]), _triple(value["max"]))
+            low, high = _triple(value["min"]), _triple(value["max"])
+            return WorldBox(np.minimum(low, high), np.maximum(low, high))
         if "center" in value and "size" in value:
             return box_around(_triple(value["center"]), value["size"])
     raise ValueError("a box is {min: [x, y, z], max: [x, y, z]} or {center: [x, y, z], size: mm} in millimetres")

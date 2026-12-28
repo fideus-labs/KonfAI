@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Map RFC-5 coordinate systems to KonfAI's ITK geometry, without reading voxels."""
+"""Map RFC-5 coordinate systems to KonfAI's ITK geometry, without reading pixels."""
 
 from __future__ import annotations
 
@@ -90,7 +90,7 @@ def declare_geometry(multiscales: Any, attributes: dict[str, Any] | None) -> Non
 
 
 def read_geometry(multiscales: Any, image: Any) -> dict[str, Any]:
-    """Resolve one linear intrinsic-to-world mapping, in millimetres and ITK xyz order."""
+    """Resolve one linear intrinsic-to-world mapping, in millimeters and ITK xyz order."""
     import ngff_zarr
     from ngff_zarr.rfc4 import anatomical_orientation_to_itk_direction
 
@@ -170,9 +170,17 @@ def read_geometry(multiscales: Any, image: Any) -> dict[str, Any]:
                 basis[:, j] = vector[:n]
     scale = np.array([image.scale[d] for d in xyz])
     translation = np.array([image.translation[d] for d in xyz])
-    linear = basis @ (factors[:, None] * matrix) @ np.diag(scale)
-    spacing = np.linalg.norm(linear, axis=0)
-    origin = basis @ (factors * (matrix @ translation + offset))
+    # A grid turned about its first pixel, as declare_geometry states it, reads back the numbers stated: recomputed
+    # from the matrix, spacing and origin come back a rounding away, and a copy is no longer equal to its source.
+    first = np.array([multiscales.images[0].translation[d] for d in xyz])
+    turned = matrix @ first + offset
+    if np.allclose(turned, first, rtol=1e-12, atol=1e-9):
+        turned = first
+    linear = basis @ (factors[:, None] * matrix) * np.sign(scale)
+    stretch = np.linalg.norm(linear, axis=0)
+    stretch = np.where(np.isclose(stretch, factors, rtol=1e-12, atol=0), factors, stretch)
+    spacing = stretch * np.abs(scale)
+    origin = basis @ (factors * (turned + matrix @ (translation - first)))
     if (
         not np.isfinite(linear).all()
         or not np.isfinite(origin).all()
@@ -183,6 +191,6 @@ def read_geometry(multiscales: Any, image: Any) -> dict[str, Any]:
     return {
         "Origin": origin.tolist(),
         "Spacing": spacing.tolist(),
-        "Direction": (linear / spacing).ravel().tolist(),
+        "Direction": (linear / stretch).ravel().tolist(),
         "units": units,
     }

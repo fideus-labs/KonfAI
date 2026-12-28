@@ -22,6 +22,9 @@ Deterministic drift check for maintainers. Run from anywhere:
 
 Exit code 0 = in sync, 1 = drift found. The 2026-07-19 audit found the docs both missed several knobs
 (the streaming kill-switches, the apps trust switch) and listed one that no longer exists.
+
+It reads the four packages `docs/source` documents (`CODE_DIRS`). An app under `apps/` documents its variables in
+its own docs, and those of `benchmarks/` are not settings of a run: neither is checked here.
 """
 
 from __future__ import annotations

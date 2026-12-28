@@ -70,6 +70,42 @@ def test_otsu_gives_itks_mask(dtype):
     assert np.array_equal(whole[0].numpy(), reference) and 0.1 < reference.mean() < 0.9
 
 
+def _skimage_otsu(grey: np.ndarray) -> float:
+    """Otsu_Nuclei's threshold: scikit-image's ``threshold_otsu`` over 256 bins of ``np.histogram``."""
+    counts, edges = np.histogram(grey, bins=256)
+    counts, centres = counts.astype(np.float32), (edges[:-1] + edges[1:]) / 2
+    weight1, weight2 = np.cumsum(counts), np.cumsum(counts[::-1])[::-1]
+    mean1 = np.cumsum(counts * centres) / weight1
+    mean2 = (np.cumsum((counts * centres)[::-1]) / weight2[::-1])[::-1]
+    return float(centres[np.argmax(weight1[:-1] * weight2[1:] * (mean1[:-1] - mean2[1:]) ** 2)])
+
+
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16, np.float32])
+def test_otsu_over_256_bin_middles_gives_scikit_images_mask(dtype):
+    filters = pytest.importorskip("skimage.filters")
+    rng = np.random.default_rng(2)
+    scale = 1.0 if dtype == np.uint8 else 37.3
+
+    def stained() -> np.ndarray:
+        nuclei = gaussian_filter(rng.standard_normal((256, 320)), 5) > 0.03
+        return gaussian_filter(nuclei * 150.0 + 30 + rng.standard_normal(nuclei.shape) * 12, 1) * scale
+
+    image = np.stack([stained() for _ in range(3)]).clip(0, 255 * scale).astype(dtype)
+    grey = image.astype(np.float32).mean(0)
+    threshold = _skimage_otsu(grey)
+    assert threshold == pytest.approx(float(filters.threshold_otsu(grey)))
+    mask = Otsu(bins=256, midpoint=True)("a", torch.from_numpy(image), Attribute())[0].numpy()
+    # ITK's histogram ends a hundredth of a bin past the maximum: the pixels within that of the threshold
+    assert (mask != (grey > threshold)).sum() <= (np.abs(grey - threshold) < np.ptp(grey) / 25600).sum()
+    assert (mask != (grey > threshold)).mean() < 1e-4 and 0.1 < mask.mean() < 0.9
+    assert (Otsu()("a", torch.from_numpy(image), Attribute())[0].numpy() != mask).any()
+
+
+def test_otsu_refuses_a_histogram_of_one_bin():
+    with pytest.raises(TransformError, match="bins=1"):
+        Otsu(bins=1)
+
+
 def test_otsu_reads_a_colour_image_as_the_mean_of_its_channels():
     rng = np.random.default_rng(1)
     colour = rng.integers(0, 256, (3, 32, 40)).astype(np.uint8)

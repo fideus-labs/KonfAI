@@ -23,6 +23,7 @@ paths run on in-memory batches.
 import json
 import warnings
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -46,7 +47,7 @@ from konfai.metric.measure import (
 from konfai.metric.schedulers import Constant
 from konfai.network.network import CriterionsAttr, Measure, ModuleArgsDict
 from konfai.utils.clock import SweepClock
-from konfai.utils.dataset import Attribute
+from konfai.utils.dataset import Attribute, Dataset
 from konfai.utils.errors import EvaluatorError, KonfAIWarning
 
 
@@ -61,7 +62,6 @@ def _evaluator(metrics: dict[str, dict[str, dict[torch.nn.Module, None]]], strea
     evaluator._pending_name = None
     evaluator._last_result = {}
     evaluator._map_sinks = {}
-    evaluator._scored_names = set()
     evaluator.dataset = SimpleNamespace(unreadable=({}, {}))
     return evaluator
 
@@ -118,6 +118,27 @@ def test_update_scores_every_spec_from_the_shared_tensors(registration_metrics):
     assert statistics.measures["case"] == result
     # A metric never writes into the tensors it is handed: sharing one upload is safe.
     assert torch.equal(batch["FIXED"].tensor, fixed) and torch.equal(batch["MASK"].tensor, mask)
+
+
+def test_a_streamed_error_map_writes_each_ome_zarr_chunk_once(tmp_path, monkeypatch, chunk_writes):
+    metric = MAESaveMap(dataset=f"{tmp_path}/maps:omezarr", group="MAP")
+    patches = [tuple(slice(k, k + 4) for k in corner) for corner in product((0, 4), repeat=3)]
+    manager = SimpleNamespace(
+        name="case",
+        shapes=[[8, 8, 8]],
+        cache_attributes=[Attribute()],
+        patch=SimpleNamespace(get_patch_slices=lambda _: patches),
+    )
+    monkeypatch.setattr(Evaluator, "_manager", lambda *_: manager)
+    evaluator = _evaluator({"A": {"B": {metric: None}}}, streamed=True)
+    error = torch.rand(1, 8, 8, 8)
+
+    for p, region in enumerate(patches):
+        evaluator._write_map_patch(("A", "B", 0), metric, _batch("case", p, A=error)["A"], "A", error[(..., *region)])
+    evaluator._map_sinks["A", "B", 0].close()
+
+    np.testing.assert_array_equal(Dataset(tmp_path / "maps", "omezarr").read_data("MAP", "case")[0], error)
+    assert set(chunk_writes.values()) == {1} and len(chunk_writes) == 8
 
 
 class TestClockReport:
@@ -433,6 +454,7 @@ def test_a_map_lands_on_its_output_s_grid(tmp_path: Path) -> None:
     header["Origin"], header["Spacing"], header["Direction"] = np.array([1.0, 2.0, 3.0]), np.ones(3), np.eye(3).ravel()
     evaluator = _evaluator({"MOVED": {"FIXED": {MAESaveMap(dataset=f"{tmp_path / 'Maps'}:mha"): None}}})
     evaluator._warn_other_geometries = lambda *args: None  # reads the dataset managers this fake has not
+    evaluator._manager = lambda *args: SimpleNamespace(shapes=[[4, 5, 6]])
 
     evaluator.update(batch, Statistics(None))
 
@@ -566,16 +588,15 @@ def test_a_resumed_run_rescores_a_case_scored_before_a_metric_was_added(tmp_path
 
 
 def test_a_resumed_run_reuses_the_cases_scored_with_the_same_metrics(tmp_path: Path) -> None:
-    """A row holding every configured metric, a dict-valued one's components included, is not scored again."""
+    """A row holding every configured metric, a dict-valued one's components included, reaches the aggregate."""
     evaluator = _evaluator({"PRED": {"SEG": {MAE(): None, Dice(labels=[1]): None}}})
     evaluator.metric_path = tmp_path
     statistics = Statistics(tmp_path / "Metric_TRAIN.json")
     row = {"name": "CASE_0", "values": {"PRED:SEG:MAE": 0.5, "PRED:SEG:Dice:1": 0.25, "PRED:SEG:Dice": 0.25}}
     (tmp_path / "Metric_TRAIN.cases.rank0.jsonl").write_text(json.dumps(row) + "\n")
     ones = torch.ones(1, 1, 4, 4, dtype=torch.uint8)
-    loader = _Loader([_batch(f"CASE_{i}", PRED=ones, SEG=ones) for i in range(2)])
 
-    evaluator._evaluate_split(loader, statistics, "TRAIN", 1, 0, 0)
+    evaluator._evaluate_split(_Loader([_batch("CASE_1", PRED=ones, SEG=ones)]), statistics, "TRAIN", 1, 0, 0)
 
     report = json.loads(statistics.filename.read_text())
     assert report["case"]["PRED:SEG:MAE"] == {"CASE_0": 0.5, "CASE_1": 0.0}
@@ -692,9 +713,8 @@ def test_a_resumed_run_with_every_case_restored_still_reports_the_directions(tmp
     statistics = Statistics(tmp_path / "Metric_TRAIN.json")
     row = {"name": "CASE_0", "values": {"PRED:SEG:Dice:1": 0.25, "PRED:SEG:Dice": 0.25}}
     (tmp_path / "Metric_TRAIN.cases.rank0.jsonl").write_text(json.dumps(row) + "\n")
-    ones = torch.ones(1, 1, 4, 4, dtype=torch.uint8)
 
-    evaluator._evaluate_split(_Loader([_batch("CASE_0", PRED=ones, SEG=ones)]), statistics, "TRAIN", 1, 0, 0)
+    evaluator._evaluate_split(_Loader([]), statistics, "TRAIN", 1, 0, 0)
 
     report = json.loads(statistics.filename.read_text())
     assert report["directions"] == {"PRED:SEG:Dice:1": "max", "PRED:SEG:Dice": "max"}

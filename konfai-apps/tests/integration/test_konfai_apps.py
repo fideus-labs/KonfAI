@@ -30,6 +30,7 @@ import numpy as np
 import pytest
 import torch
 from konfai.utils.runtime import save_weights
+from konfai_apps.check import unstated
 from safetensors import safe_open
 
 pytestmark = pytest.mark.slow
@@ -45,6 +46,12 @@ _APPS = [
 ]
 WORKFLOW_ASSETS_DIR = REPO_ROOT / "tests" / "assets" / "Workflows"
 SimpleITK = pytest.importorskip("SimpleITK")
+
+
+@pytest.fixture(autouse=True)
+def _own_tiny_synth(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app imports its own ``TinySynth``, not the one a core test left loaded in the same process."""
+    monkeypatch.delitem(sys.modules, "TinySynth", raising=False)
 
 
 def run(cmd: list[str], cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
@@ -755,6 +762,8 @@ def _check(tmp_path: Path, app_dir: Path, *arguments: str) -> tuple[subprocess.C
 def test_konfai_apps_check_says_what_the_app_supports(tmp_path: Path) -> None:
     app_dir = tmp_path / "TinySynthesisApp"
     _write_local_synthesis_app(app_dir)
+    for name, workflow in (("Prediction", "PREDICTION"), ("Evaluation", "EVALUATION"), ("Uncertainty", "EVALUATION")):
+        unstated(app_dir / f"{name}.yml", workflow, tmp_path / "log", timeout=120)  # a published config is complete
 
     result, lines = _check(tmp_path, app_dir, "--cpu", "1")  # no data: the check makes its case
 
@@ -875,6 +884,24 @@ def test_konfai_apps_infer_reads_an_ome_zarr_store_by_uri_in_place(tmp_path: Pat
     np.testing.assert_allclose(predicted, expected_output, atol=3e-4)
 
 
+@pytest.mark.parametrize(("asked", "written"), [(None, "sCT.ome.zarr"), ("nii.gz", "sCT.nii.gz"), ("mha", "sCT.mha")])
+def test_konfai_apps_infer_of_a_store_writes_the_format_asked_for(
+    tmp_path: Path, asked: str | None, written: str
+) -> None:
+    """An OME-Zarr input to an app whose output is ``Dataset:mha``, the inputs' own folder: a store as its input is,
+    unless ``--output-format`` names another format."""
+    pytest.importorskip("ngff_zarr")
+    from konfai.utils.ome_zarr import write_ome_zarr
+
+    app_dir, store = tmp_path / "TinySynthesisApp", tmp_path / "input.ome.zarr"
+    _write_local_synthesis_app(app_dir)
+    write_ome_zarr(str(store), np.zeros((1, 1, 16, 16), dtype=np.float32), spacing=[1.0] * 3, origin=[0.0] * 3)
+    cmd = [*_APPS, "infer", str(app_dir), "-i", str(store), "-o", str(tmp_path / "out"), "--cpu", "1"]
+    result = run([*cmd, *(["--output-format", asked] if asked else [])])
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [path.name for path in (tmp_path / "out" / "TinyApp" / "Dataset" / "P000").iterdir()] == [written]
+
+
 def test_konfai_apps_infer_of_a_lot_writes_the_cases_it_reads_and_fails_naming_the_others(tmp_path: Path) -> None:
     """Two inputs, the second unreadable: the first is predicted and collected, the run's journal written, and the
     run exits non-zero naming the second, whose output an earlier run left in the same folder is none of this run's."""
@@ -902,20 +929,28 @@ def test_konfai_apps_infer_of_a_lot_writes_the_cases_it_reads_and_fails_naming_t
 
 
 def test_a_downloaded_app_runs_with_the_hub_offline(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, hub) -> None:
-    """`konfai-apps download` takes the app, the apps it needs and the model files its app.json lists, and installs
-    each app's requirements: an inference then runs with the Hub offline."""
+    """`konfai-apps download` takes the app, the apps it needs and the model files its app.json lists, not the graph of
+    an export, and installs each app's requirements: an inference then runs with the Hub offline."""
     from huggingface_hub import try_to_load_from_cache
+    from konfai.utils.hub import MODELS_REPO, MODELS_REVISION
     from konfai_apps.app_repository import LocalAppRepository
     from konfai_apps.cli import run_download_cli
 
     _write_local_synthesis_app(hub.root / "org/tiny/needed")
     _write_local_synthesis_app(hub.root / "org/tiny/needing")
-    (hub.root / "org/models").mkdir(parents=True)
-    (hub.root / "org/models/net.pt").write_bytes(b"weights")
+    pinned = {"org/models": "a" * 40, MODELS_REPO: None}  # None: the revision a loss or a registration reads it at
+    for repo_id in pinned:
+        (hub.root / repo_id).mkdir(parents=True)
+        (hub.root / repo_id / "net.pt").write_bytes(b"weights")
     manifest = json.loads((hub.root / "org/tiny/needing/app.json").read_text(encoding="utf-8"))
     manifest["needs"] = {"total": "needed"}
-    manifest["model_files"] = [{"repo_id": "org/models", "revision": "a" * 40, "filename": "net.pt"}]
+    manifest["model_files"] = [
+        {"repo_id": repo_id, "filename": "net.pt"} | ({"revision": revision} if revision else {})
+        for repo_id, revision in pinned.items()
+    ]
     (hub.root / "org/tiny/needing/app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (hub.root / "org/tiny/needing/manifest.json").write_text('{"konfai_edge_manifest": 8, "model": "model.onnx"}')
+    (hub.root / "org/tiny/needing/model.onnx").write_bytes(b"graph")
     installed: list[str] = []
     monkeypatch.setattr(
         LocalAppRepository, "_install_requirements", lambda app, files: installed.append(app.get_name())
@@ -924,7 +959,10 @@ def test_a_downloaded_app_runs_with_the_hub_offline(monkeypatch: pytest.MonkeyPa
     run_download_cli({"app": "org/tiny:needing"})
 
     assert sorted(installed) == ["org/tiny:needed", "org/tiny:needing"]
-    assert isinstance(try_to_load_from_cache("org/models", "net.pt", cache_dir=hub.cache, revision="a" * 40), str)
+    assert try_to_load_from_cache("org/tiny", "needing/model.onnx", cache_dir=hub.cache) is None
+    for repo_id, revision in pinned.items():
+        at = revision or MODELS_REVISION
+        assert isinstance(try_to_load_from_cache(repo_id, "net.pt", cache_dir=hub.cache, revision=at), str)
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
     monkeypatch.setenv("HF_HUB_CACHE", str(hub.cache))
     image = tmp_path / "input.mha"

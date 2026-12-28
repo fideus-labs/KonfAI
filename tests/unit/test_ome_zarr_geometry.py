@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from konfai.utils.dataset import Attribute, Dataset, ome_zarr_attributes
 from konfai.utils.errors import DatasetManagerError
-from konfai.utils.ome_zarr import get_ome_zarr_info, write_ome_zarr
+from konfai.utils.ome_zarr import get_ome_zarr_info, read_ome_zarr_data_slice, write_ome_zarr
 
 nz = pytest.importorskip("ngff_zarr")
 sitk = pytest.importorskip("SimpleITK")
@@ -79,6 +79,15 @@ def test_private_geometry_is_refused_instead_of_silently_lost(tmp_path: Path) ->
     nz.to_ngff_zarr(str(tmp_path), multiscales, version="0.5")
     with pytest.raises(DatasetManagerError, match="private KonfAI"):
         get_ome_zarr_info(tmp_path)
+
+
+def test_a_time_series_is_read_at_the_time_point_named_and_refused_when_none_is(tmp_path: Path) -> None:
+    series = np.arange(120, dtype=np.uint8).reshape(2, 3, 4, 5)
+    image = nz.to_ngff_image(series, dims=["t", "z", "y", "x"])
+    nz.to_ngff_zarr(str(tmp_path), nz.to_multiscales(image, scale_factors=[]), version="0.5")
+    with pytest.raises(DatasetManagerError, match="2 time points"):
+        read_ome_zarr_data_slice(tmp_path, (slice(None),) * 4)
+    np.testing.assert_array_equal(read_ome_zarr_data_slice(tmp_path, (slice(None),) * 4, timepoint=1)[0], series[1:])
 
 
 def test_the_geometry_stack_beneath_the_grid_survives_a_store(tmp_path: Path) -> None:
@@ -177,6 +186,37 @@ def test_a_small_field_rotation_is_not_discarded_as_identity(tmp_path: Path) -> 
     write_ome_zarr(tmp_path, np.zeros((2, 4, 4), np.float32), attributes=attributes, displacement_field=True)
     geometry = get_ome_zarr_info(tmp_path)["standard_geometry"]
     np.testing.assert_allclose(geometry["Direction"], direction.ravel(), atol=1e-20, rtol=1e-14)
+
+
+def test_an_oblique_grid_reads_back_the_numbers_it_was_written_with(tmp_path: Path) -> None:
+    rng = np.random.default_rng(0)
+    for case in range(12):
+        turn = np.linalg.qr(rng.normal(size=(3, 3)))[0]
+        stated = {
+            "Origin": rng.uniform(-400, 400, 3),
+            "Spacing": rng.uniform(0.3, 5, 3),
+            "Direction": (turn * np.sign(np.linalg.det(turn))).ravel(),
+        }
+        attributes = Attribute()
+        for key, value in stated.items():
+            attributes[key] = value
+        store = tmp_path / f"{case}.ome.zarr"
+        write_ome_zarr(
+            store,
+            np.zeros((1, 8, 8, 8), np.float32),
+            spacing=stated["Spacing"],
+            origin=stated["Origin"],
+            attributes=attributes,
+            scale_factors=[2],
+        )
+        geometry = get_ome_zarr_info(store)["standard_geometry"]
+        for key, value in stated.items():
+            np.testing.assert_array_equal(geometry[key], value)
+        # the coarser level starts half a voxel further along the turned axes
+        coarse = get_ome_zarr_info(store, 1)["standard_geometry"]
+        step = stated["Direction"].reshape(3, 3) @ (stated["Spacing"] / 2)
+        np.testing.assert_allclose(coarse["Origin"], stated["Origin"] + step, rtol=0, atol=1e-10)
+        np.testing.assert_array_equal(coarse["Spacing"], stated["Spacing"] * 2)
 
 
 def test_a_nonlinear_image_mapping_is_not_silently_ignored(tmp_path: Path) -> None:

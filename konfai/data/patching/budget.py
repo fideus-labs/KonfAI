@@ -38,28 +38,15 @@ _STREAM_STATS = {
     # NaN left out, as scikit-image's resize takes the range it clips to.
     "NanMinPerChannel": "nanmin_per_channel",
     "NanMaxPerChannel": "nanmax_per_channel",
+    # Over the pixels that are not 0, as Standardize(nonzero=True) takes them.
+    "NonzeroMeanPerChannel": "nonzero_mean_per_channel",
+    "NonzeroStdPerChannel": "nonzero_std_per_channel",
 }
 _STREAM_STAT_KEYS = frozenset(_STREAM_STATS)
 
 # The unit a region grows by on a store without a block grid, and the height a sweep keeps without
 # a budget.
 SWEEP_SLAB_ROWS = 64
-
-
-# "not looked up yet", where None is itself an answer. A by-name ``__reduce__``, not a bare
-# ``object()``: the manager is pickled into every DataLoader worker, and a plain ``object()``
-# unpickles as a new instance.
-class _Unresolved:
-    __slots__ = ()
-
-    def __reduce__(self) -> str:
-        return "_UNRESOLVED"
-
-    def __repr__(self) -> str:
-        return "_UNRESOLVED"
-
-
-_UNRESOLVED = _Unresolved()
 
 # What a streamed case holds beside its regions: the manager's state, the chain's stage objects, the
 # store handles, the allocator's slack. Measured at up to 27 MiB above the interpreter floor. The
@@ -76,7 +63,7 @@ _START_SHARE = 0.5
 #: region holds up to 2.4x (the landing buffers, the chain's temporaries and the allocator's slack
 #: grow with it). One measured over the budget halves the next.
 _GROW_BELOW = 1.0 / 3.0
-#: How much less a cubic block must read for the sweep to take it (``DatasetManager._sweep_tile``).
+#: How much less a cubic block must read for the sweep to take it (``SegmentSizer.sweep_tile``).
 _SWEEP_TILE_MARGIN = 0.8
 
 #: What a whole-volume fallback holds while a case is in flight (the assembled tensor plus one
@@ -114,13 +101,6 @@ class RegionGrowth:
         self.settle = max(1, int(self.settle))
         self.first = self.rows
 
-    def halve_below_first(self) -> int:
-        """Half the height, the first region's included: the answer to an OutOfMemoryError. The new
-        height is the floor from here on."""
-        self.rows = max(1, self.rows // 2)
-        self.first, self._at_height = self.rows, 0
-        return self.rows
-
     def halve_after_device_oom(self, device: "torch.device | None", who: str, failed_rows: int) -> bool:
         """Answer an OutOfMemoryError on a ``failed_rows``-row region: half the height, the device's
         cache released, the reader told. ``False`` when nothing is left to halve: the device raises no
@@ -128,9 +108,13 @@ class RegionGrowth:
         (a volume's last, short region can be, while the height still stands higher)."""
         if not device_signals_oom(device) or failed_rows <= 1:
             return False
-        rows = self.halve_below_first()
+        # The floor and the cap from here on, the first region's included: doubled again, it would fail again.
+        self.first = self.cap = self.rows = max(1, self.rows // 2)
+        self._at_height = 0
         torch.cuda.empty_cache()
-        print(f"{who}: out of memory on a {failed_rows}-row region; the rest are cut to {rows} row(s).", flush=True)
+        print(
+            f"{who}: out of memory on a {failed_rows}-row region; the rest are cut to {self.rows} row(s).", flush=True
+        )
         return True
 
     def after(self, held: int | None, rows: int | None = None) -> int:

@@ -16,22 +16,10 @@ from konfai_scout.config import Budget
 from konfai_scout.providers import ProviderError, check_privacy, make_provider
 from konfai_scout.providers.base import without_image_data
 from konfai_scout.providers.codex import CodexProvider, _model_of
-from test_tools import unsure_reader
+from test_tools import CONCLUDE, scripted_calls, unsure_reader
 
 inspect = partial(inspect, reader=unsure_reader)  # the blind readings are not sessions of the scripted client
 
-NOTE = {
-    "kind": "suspected_error",
-    "defect": "missing_structure",
-    "severity": "major",
-    "confidence": 0.7,
-    "description": "the cube is absent from the prediction",
-    "box_mm": None,
-    "plane": "axial",
-    "measurements": [],
-}
-VIEW = {"plane": "axial", "mode": "prediction", "position_mm": None, "index": None, "zoom": None, "window": None}
-CONCLUDE = {"verdict": "defective", "summary": "the cube is missing", "confidence": 0.7}
 USAGE = {
     "input_tokens": 1000,
     "cached_input_tokens": 600,
@@ -102,19 +90,7 @@ def _provider(monkeypatch, script: list[dict], **kwargs) -> tuple[CodexProvider,
 
 def test_the_cli_drives_the_tools_over_the_served_mcp_server(fixtures, tmp_path, monkeypatch):
     case, _ = fixtures["segmentation"]
-    world = case.grid.world_box()  # a small box at the centre, which the central slice shows
-    centre = {"center": ((world.low_xyz + world.high_xyz) / 2).tolist(), "size": 6.0}
-    script = [
-        {
-            "calls": [
-                ("view", VIEW),
-                ("view", {**VIEW, "mode": "both"}),
-                ("region_stats", {"box_mm": {"center": [0.0, 0.0, 0.0], "size": 10.0}}),  # refused: the budget is spent
-                ("note", lambda views: {**NOTE, "views": views[:1], "box_mm": centre}),
-                ("conclude", CONCLUDE),
-            ]
-        }
-    ]
+    script = [{"calls": scripted_calls(case)}]  # its region_stats is refused: the budget is spent
     provider, fake = _provider(monkeypatch, script, effort="high")
     config = ScoutConfig(provider="codex", allow_cloud_images=True, budget=Budget(max_tool_calls=2), max_px=200)
     report = inspect(case, config, tmp_path, provider=provider)

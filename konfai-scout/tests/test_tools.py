@@ -9,7 +9,7 @@ from konfai_scout.config import ScoutConfig
 from konfai_scout.evaluation import RegionEvaluator
 from konfai_scout.planes import box_to_dict
 from konfai_scout.providers.base import ToolCall
-from konfai_scout.survey import Lead
+from konfai_scout.survey import Lead, SurveySkipped, survey
 from konfai_scout.tools import Toolbox, _unsourced_figures
 from konfai_scout.views import Renderer
 
@@ -28,6 +28,35 @@ def unsure_reader():
     from konfai_scout.providers.mock import ScriptedProvider
 
     return ScriptedProvider([Turn(text="UNSURE\nNothing decides.", tool_calls=[], stop="end_turn", usage=Usage(0, 0))])
+
+
+# what a scripted client sends: the note of the planted defect, the view that shows it, the conclusion
+NOTE = {
+    "kind": "suspected_error",
+    "defect": "missing_structure",
+    "severity": "major",
+    "confidence": 0.7,
+    "description": "the cube is absent from the prediction",
+    "box_mm": None,
+    "plane": "axial",
+    "measurements": [],
+}
+VIEW = {"plane": "axial", "mode": "prediction", "position_mm": None, "index": None, "zoom": None, "window": None}
+CONCLUDE = {"verdict": "defective", "summary": "the cube is missing", "confidence": 0.7}
+
+
+def scripted_calls(case) -> list[tuple]:
+    """One turn of a scripted client on a segmentation case: two views, a measurement, the note of a small box at the
+    centre, which the first view shows, and the conclusion."""
+    world = case.grid.world_box()
+    centre = {"center": ((world.low_xyz + world.high_xyz) / 2).tolist(), "size": 6.0}
+    return [
+        ("view", VIEW),
+        ("view", {**VIEW, "mode": "both"}),
+        ("region_stats", {"box_mm": {"center": [0.0, 0.0, 0.0], "size": 10.0}}),
+        ("note", lambda views: {**NOTE, "views": views[:1], "box_mm": centre}),
+        ("conclude", CONCLUDE),
+    ]
 
 
 def run(box: Toolbox, name: str, **arguments) -> dict:
@@ -128,7 +157,7 @@ def test_errors_are_reported_to_the_model_and_logged(fixtures, tmp_path):
     box = toolbox(fixtures, "segmentation", tmp_path)
     assert "unknown tool" in run(box, "fly")["error"]
     assert "bad arguments" in run(box, "view", nowhere=1)["error"]
-    assert "no voxel" in run(box, "region_stats", box_mm={"min": [900, 900, 900], "max": [901, 901, 901]})["error"]
+    assert "no pixel" in run(box, "region_stats", box_mm={"min": [900, 900, 900], "max": [901, 901, 901]})["error"]
     nan = float("nan")  # what json.loads makes of an OpenAI-compatible server's NaN
     assert "confidence" in run(box, "conclude", verdict="acceptable", summary="s", confidence=nan)["error"]
     note = run(box, "note", kind="suspected_error", defect="leak", severity="minor", confidence=nan, description="x")
@@ -192,8 +221,8 @@ def test_the_hard_rules_of_note(fixtures, tmp_path):
         "views": [zoom["id"]],
     }
     assert "cites the measurement" in run(box, "note", **measured, description="x", measurements=[])["error"]
-    wrong = run(box, "note", **measured, description="label 2 has 999 voxels", measurements=[mid])
-    assert "999 voxels" in wrong["error"] and "no cited measurement" in wrong["error"]
+    wrong = run(box, "note", **measured, description="label 2 has 999 pixels", measurements=[mid])
+    assert "999 pixels" in wrong["error"] and "no cited measurement" in wrong["error"]
     right = run(
         box, "note", **measured, description=f"truth label 2: {voxels} voxels, none predicted", measurements=[mid]
     )
@@ -304,6 +333,27 @@ def test_a_mask_restricts_the_statistics_and_a_ct_preset_follows_a_stored_offset
     assert 0 < region["mask_voxels"] < region["voxels"] and region["synthetic"]["voxels"] == region["mask_voxels"]
     assert renderer.resolve_window("ct_soft", "synthetic") == (864.0, 1264.0)  # stored as HU + 1024
     assert renderer.resolve_window("ct_soft", "target") == (-160.0, 240.0)  # stored in HU
+
+
+def test_a_plane_that_does_not_exist_is_refused_at_the_note(fixtures, tmp_path):
+    box = toolbox(fixtures, "segmentation_clean", tmp_path)
+    view = run(box, "view", plane="axial", mode="prediction")["view"]
+    note = {**NOTE, "box_mm": view["box_mm"], "plane": "transverse", "views": [view["id"]]}
+    assert "plane is one of" in run(box, "note", **note)["error"] and not box.observations
+
+
+def test_a_box_past_the_memory_is_refused_before_it_is_read(fixtures, tmp_path):
+    from konfai.utils.budget import per_rank_budget_bytes, set_per_rank_budget
+
+    box = toolbox(fixtures, "synthesis", tmp_path)
+    whole, budget = box_to_dict(box.case.grid.world_box()), per_rank_budget_bytes()
+    set_per_rank_budget(1000)
+    try:
+        assert all("smaller" in run(box, tool, box_mm=whole).get("error", "") for tool in ("region_stats", "measure"))
+        with pytest.raises(SurveySkipped, match="memory"):
+            survey(box.renderer)
+    finally:
+        set_per_rank_budget(budget)
 
 
 def test_scouts_check_of_a_box_never_costs_the_note(fixtures, tmp_path):

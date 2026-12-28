@@ -19,6 +19,7 @@
 """The criterion contract: losses and metrics, with or without init and attributes; masking."""
 
 import importlib
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from types import ModuleType
@@ -54,8 +55,26 @@ def _require_optional(module: str, *, criterion: str, extra: str) -> ModuleType:
         ) from exc
 
 
+class _LastRead:
+    """What several criteria read off the same tensors, computed for the first one: the last value, kept while those
+    tensors live and answered under the same ``key``."""
+
+    def __init__(self) -> None:
+        self._last: tuple[list[weakref.ref], Any, Any] | None = None
+
+    def _forget(self, _: weakref.ref) -> None:
+        self._last = None
+
+    def of(self, tensors: list[torch.Tensor], key: Any, compute: Callable[[], Any]) -> Any:
+        last = self._last
+        if last is None or last[1] != key or any(ref() is not held for ref, held in zip(last[0], tensors, strict=True)):
+            last = self._last = None  # the value kept goes before the next one is made
+            last = self._last = ([weakref.ref(held, self._forget) for held in tensors], key, compute())
+        return last[2]
+
+
 class Criterion(torch.nn.Module, ABC):
-    # Natural optimisation direction of this criterion's reported value: False = lower-is-better
+    # Natural optimization direction of this criterion's reported value: False = lower-is-better
     # (the default: losses and distances), True = higher-is-better (score-style metrics like Dice).
     # It is a property of the criterion, not a global mode: consumers (leaderboard ranking, best-metric
     # selection) read it via getattr instead of guessing the direction from the metric's name.
@@ -73,11 +92,11 @@ class Criterion(torch.nn.Module, ABC):
     # of the batch (patch = the output's first axis): a mean over batches then weighs each batch by
     # its patch count, so a partial last batch, or the validation split over several ranks, scores
     # every patch alike (a masked mean runs over the patches the mask reaches: alike when each holds
-    # a mask voxel). Default ``False``: each batch weighs one, which is all a value pooled over the
+    # a mask pixel). Default ``False``: each batch weighs one, which is all a value pooled over the
     # batch (a sum, a norm, the log of a pooled mean, a class-weighted mean) allows.
     batch_mean: bool = False
 
-    # Voxels of context a partial state needs past a patch's faces on every spatial axis (a window's
+    # Pixels of context a partial state needs past a patch's faces on every spatial axis (a window's
     # radius). A reducible metric declaring one is handed patches read that much wider than their
     # grid slot, clamped at the volume's faces, and ``partial_metric`` receives ``core=``, the slot's
     # slices within the patch: it scores the core through the context and nothing outside it.
@@ -103,8 +122,9 @@ class Criterion(torch.nn.Module, ABC):
     def __init__(self) -> None:
         super().__init__()
 
-    def get_name(self):
-        return self.__class__.__name__
+    def get_name(self) -> str:
+        """The name its column takes: its ``name`` where it has one, its class's without."""
+        return getattr(self, "name", type(self).__name__)
 
     def _require_target(self, targets: tuple[torch.Tensor, ...]) -> None:
         if not targets:
@@ -130,9 +150,8 @@ class Criterion(torch.nn.Module, ABC):
 
 class CriterionWithInit(Criterion):
     accepts_init = True
-
-    def __init__(self) -> None:
-        super().__init__()
+    #: The output ``init`` gave the criterion, once it rewired the graph.
+    rewired: str | None = None
 
     @abstractmethod
     def init(self, model: torch.nn.Module, output_group: str, target_group: str) -> str:
@@ -148,9 +167,6 @@ class CriterionWithAttribute(Criterion):
 
     accepts_attributes = True
     accepts_output_attributes = False
-
-    def __init__(self) -> None:
-        super().__init__()
 
     @abstractmethod
     def forward(  # type: ignore[override]  # the added keyword is this subclass's contract
@@ -171,7 +187,7 @@ class MaskedLoss(Criterion):
 
     @staticmethod
     def get_mask(targets: list[torch.Tensor]) -> torch.Tensor | None:
-        """The voxels inside every mask, as bool: a mask counts a voxel in when it is not 0."""
+        """The pixels inside every mask, as bool: a mask counts a pixel in when it is not 0."""
         if len(targets) == 0:
             return None
         mask = targets[0] != 0
@@ -180,7 +196,7 @@ class MaskedLoss(Criterion):
         return mask
 
     def _kernel(self, output: torch.Tensor, target: torch.Tensor) -> torch.Tensor | None:
-        """Per-voxel contribution whose masked per-item sums reproduce ``self.loss`` through
+        """Per-pixel contribution whose masked per-item sums reproduce ``self.loss`` through
         ``_value``; ``None`` routes the masked forward through the generic per-item loop (a loss
         that is not a pointwise reduction)."""
         return None
@@ -192,11 +208,11 @@ class MaskedLoss(Criterion):
 
     def _masked_forward(self, kernel: torch.Tensor, mask: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """The masked loss batched: per-item masked sums over the flattened axes, finished by
-        ``_value``, averaged over the items whose mask holds a voxel. No host readout: an empty
+        ``_value``, averaged over the items whose mask holds a pixel. No host readout: an empty
         item is neutralized on the device (its value multiplied by zero, never NaN, so backward
         stays finite) and the reported value is NaN only when every item is empty."""
         items = kernel.shape[0]
-        per_item = (kernel * mask).reshape(items, -1).sum(1)
+        per_item = kernel.masked_fill(~mask, 0).reshape(items, -1).sum(1)
         counts = mask.reshape(items, -1).sum(1) * (kernel[0].numel() // mask[0].numel())
         scored = counts > 0
         values = self._value(torch.where(scored, per_item, per_item.new_ones(())), counts.clamp(min=1))
@@ -221,10 +237,11 @@ class MaskedLoss(Criterion):
             )
             return loss_b, loss_b.detach()
 
-        target = target.to(device=output.device)
         mask = mask.to(device=output.device)
+        # Before the loss: a NaN outside the mask would reach the gradient through a loss masked after it.
+        output, target = (x.to(device=output.device).float().masked_fill(~mask, 0) for x in (output, target))
 
-        kernel = None if self.mode_image_masked else self._kernel(output.float(), target.float())
+        kernel = None if self.mode_image_masked else self._kernel(output, target)
         if kernel is not None:
             return self._masked_forward(kernel, mask)
 
@@ -238,18 +255,13 @@ class MaskedLoss(Criterion):
             if self.mode_image_masked:
                 # The item keeps its batch axis: the loss takes [B, C, ...] masked or not.
                 item = slice(batch, batch + 1)
-                mask_f = mask[item].float()
-
-                loss_b = self.loss(
-                    output[item].float() * mask_f,
-                    target[item].float() * mask_f,
-                )
+                loss_b = self.loss(output[item], target[item])
 
             else:
                 mask_b = mask[batch, ...]
                 loss_b = self.loss(
-                    torch.masked_select(output[batch, ...].float(), mask_b),
-                    torch.masked_select(target[batch, ...].float(), mask_b),
+                    torch.masked_select(output[batch, ...], mask_b),
+                    torch.masked_select(target[batch, ...], mask_b),
                 )
 
             loss = loss + loss_b
@@ -293,12 +305,12 @@ class MaskedLoss(Criterion):
                 continue
             output_b, target_b = output[batch, ...].float(), target[batch, ...].float()
             if self.mode_image_masked:
-                mask_f = mask_b.to(dtype=output_b.dtype)
-                items.append((self._stat(output_b * mask_f, target_b * mask_f), output_b.numel(), True))
+                output_b, target_b = (x.masked_fill(~mask_b, 0) for x in (output_b, target_b))
+                items.append((self._stat(output_b, target_b), output_b.numel(), True))
             else:
                 # The mask broadcasts over the channels when it selects, so the count is the
                 # selection's, not the mask's: one channel of mask over C channels of output
-                # selects C times the mask's voxels, which is what ``forward``'s mean divides by.
+                # selects C times the mask's pixels, which is what ``forward``'s mean divides by.
                 selected_output = torch.masked_select(output_b, mask_b)
                 selected_target = torch.masked_select(target_b, mask_b)
                 items.append((self._stat(selected_output, selected_target), selected_output.numel(), True))
@@ -311,7 +323,7 @@ class MaskedLoss(Criterion):
             value = self._finish(total, count)
             return torch.tensor(value), value
         # Masked: sum each batch item's statistic across patches, finish per item, then average the
-        # items that saw any masked voxel: the exact structure of ``forward``.
+        # items that saw any masked pixel: the exact structure of ``forward``.
         n_items = len(states[0][1])
         values = []
         for item in range(n_items):

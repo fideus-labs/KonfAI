@@ -35,7 +35,7 @@ from konfai.data.data_manager.order import PatchReadOrder
 from konfai.data.materialize import CaseMaterializer
 from konfai.data.patching import DatasetManager
 from konfai.data.patching.manager import STATISTIC_AFTER_A_VALUE_CHANGE
-from konfai.utils.budget import host_out_of_memory, per_rank_budget_bytes
+from konfai.utils.budget import host_out_of_memory, per_rank_budget_bytes, rank_budget_bytes
 from konfai.utils.dataset import Attribute
 from konfai.utils.errors import CaseReadError, KonfAIError
 from konfai.utils.runtime import (
@@ -70,7 +70,7 @@ def _cache_worker_count(cpu_count: int, device_count: int, case_bytes: float = 0
 #: reader needs the refusing stage named once, not once per item.
 _said_why_a_case_is_materialized = False
 
-#: Said once per run, beside it: what a streamed case costs in reads of its own voxels.
+#: Said once per run, beside it: what a streamed case costs in reads of its own pixels.
 _said_what_streaming_reads = False
 
 
@@ -201,7 +201,6 @@ class DatasetIter(data.Dataset):
 
     def __init__(
         self,
-        rank: int,
         data: dict[str, list[DatasetManager]],
         mapping: list[tuple[int, int, int]],
         groups_src: Mapping[str, Group | GroupMetric | GroupOut],
@@ -215,8 +214,9 @@ class DatasetIter(data.Dataset):
         batch_size: int = 1,
         single_pass: bool = False,
     ) -> None:
-        self.rank = rank
         self.data = data
+        #: A copy drawn again (``inline_augmentations``) may turn onto a grid of fewer patches than the draw this was
+        #: counted on: a patch index is read modulo what the copy holds now.
         self.mapping = mapping
         # A one-pass workflow never re-reads what a sample's tensor could alias, so its items may
         # batch as views; a training loader's items may alias the epoch-spanning cache and may not.
@@ -233,10 +233,10 @@ class DatasetIter(data.Dataset):
         self.use_cache = use_cache
         self.nb_dataset = len(data[next(iter(data.keys()))])
         self.buffer_size = buffer_size
-        self._index_cache: list[int] = []
+        #: The cases loaded, in the order they were.
+        self._index_cache: dict[int, None] = {}
         self._statistics_warmed = False
-        self._index_cache_lookup: set[int] = set()
-        self._fits_whole: dict[int, bool] = {}
+        self._whole_bytes: dict[int, float] = {}
         self._priced_reads: set[tuple[str, int, int]] = set()
         self.inline_augmentations = inline_augmentations
         self.has_augmented_samples = self.apply_augmentations and any(a > 0 for _, a, _ in mapping)
@@ -332,21 +332,32 @@ class DatasetIter(data.Dataset):
         ]
 
         read_whole: set[int] = set()
+        # Priced before the threads: a price walks the plans of every group of the case, which one of them may be warming.
+        fits: dict[int, bool] = {}
+        for case in copies.keys() - self._unreadable.keys():
+            try:
+                fits[case] = self._fits(case)
+            except Exception as error:
+                if self.set_aside(case, error) is None:
+                    raise
+        # Loaded here, a case that fits is measured as it is served; each worker would load it for its own patches.
+        loads = self.single_pass and not self.read_order.shared()
 
         def scan(item: tuple[int, DatasetManager, list[int]]) -> None:
             case, manager, drawn = item
             if case in self._unreadable:
                 return
             try:
-                if manager.warm_stream_statistics(drawn, self.apply_augmentations):
+                if manager.warm_stream_statistics(drawn, self.apply_augmentations, fits[case], fits[case] and loads):
                     read_whole.add(case)
             except Exception as error:
                 if self.set_aside(case, error) is None:
                     raise
             if self.single_pass:
-                manager.release_case()  # the cohort's twins are never on disk at once
+                manager.release_case(rank_budget_bytes())  # past it, the cohort's twins are never on disk at once
 
         self._on_fill_threads(f"scanning {label}", work, scan, lambda _done: f"Scanning {label}: {get_cpu_info()}")
+        self._whole_bytes.clear()  # a chain that streams since its measurement may land less than its whole volume
         if read_whole:
             print(
                 f"[KonfAI] {label}: {len(read_whole)} case(s) read whole once before streaming: a stage wants a"
@@ -395,9 +406,8 @@ class DatasetIter(data.Dataset):
         loaded = False
         for group_src, group_dest, _chain in _chains(self.groups_src):
             loaded |= self.load_data(group_src, group_dest, index, augmentation_index)
-        if loaded and index not in self._index_cache_lookup:
-            self._index_cache.append(index)
-            self._index_cache_lookup.add(index)
+        if loaded:
+            self._index_cache.setdefault(index)
         return loaded
 
     def load_data(self, group_src: str, group_dest: str, index: int, augmentation_index: int | None = None) -> bool:
@@ -431,47 +441,40 @@ class DatasetIter(data.Dataset):
         sweep hides behind the forward and loading would only cost memory."""
         if not self.data[group_dest][index].can_stream_patch(a, self.apply_augmentations):
             return True
-        if index not in self._fits_whole:
-            budget = per_rank_budget_bytes()
-            self._fits_whole[index] = (
-                self.single_pass
-                and self.has_augmented_samples
-                and budget is not None
-                and self.buffer_size * self._whole_case_bytes(index) <= budget
-            )
-        return self._fits_whole[index]
+        return self.single_pass and self.has_augmented_samples and self._fits(index)
 
-    def _whole_case_bytes(self, index: int) -> float:
-        """What a loaded case holds at its peak: each group's load, and every TTA copy it keeps."""
-        copies = sum(augmentations.nb for augmentations in self.data_augmentations_list)
-        return sum(
-            CaseMaterializer(self.data[group_dest][index]).load_bytes(copies)
-            for _group_src, group_dest, _chain in _chains(self.groups_src)
-        )
+    def _fits(self, index: int) -> bool:
+        """Whether the budget holds the whole-volume passes of the cases a one-pass reader keeps, or a training's
+        one at a time: each group's load, and every copy it keeps."""
+        budget = per_rank_budget_bytes()
+        if budget is None:
+            return False
+        if index not in self._whole_bytes:
+            copies = sum(augmentations.nb for augmentations in self.data_augmentations_list)
+            self._whole_bytes[index] = sum(
+                CaseMaterializer(self.data[group_dest][index]).load_bytes(copies)
+                for _group_src, group_dest, _chain in _chains(self.groups_src)
+            )
+        return (self.buffer_size if self.single_pass else 1) * self._whole_bytes[index] <= budget
 
     def _unload_data(self, index: int) -> None:
-        if index in self._index_cache_lookup:
-            self._index_cache_lookup.remove(index)
-            self._index_cache.remove(index)
+        self._index_cache.pop(index, None)
         for _group_src, group_dest, _chain in _chains(self.groups_src):
-            self.unload_data(group_dest, index)
-
-    def unload_data(self, group_dest: str, index: int) -> None:
-        return self.data[group_dest][index].unload()
+            self.data[group_dest][index].unload()
 
     def _say_why_a_case_is_materialized(self, case: int, a: int) -> None:
         """Name the stage that costs a case its whole volume, once per run.
 
         The check above has already resolved the plan, so the refusal is read from it rather than
         asked for: naming it costs a dictionary lookup, and the flag makes it one boolean test per
-        item once it is said. A case loaded because it fits the budget has no refusal to name, and
-        leaves the flag to the case that has one. What a reader can act on is the chain, so the chain
-        is what it names.
+        item once it is said. A case loaded because it fits the budget has no refusal to name (or a statistic
+        its load measures), and leaves the flag to the case that has one. What a reader can act on is the chain, so
+        the chain is what it names.
         """
         global _said_why_a_case_is_materialized
         for _group_src, group_dest, _chain in _chains(self.groups_src):
             refusal = self.data[group_dest][case].stream_refusal(a, self.apply_augmentations)
-            if refusal is None:
+            if refusal is None or (STATISTIC_AFTER_A_VALUE_CHANGE in refusal and self.single_pass and self._fits(case)):
                 continue
             _said_why_a_case_is_materialized = True
             print(
@@ -533,7 +536,9 @@ class DatasetIter(data.Dataset):
             return
         case = self.mapping[index][0]
         for _group_src, group_dest, chain in _chains(self.groups_src):
-            self.data[group_dest][case].plan_patch_reads(entries, chain.is_input, self.apply_augmentations)
+            dataset = self.data[group_dest][case]
+            entries = [(a, p % dataset.get_size(a)) for a, p in entries]
+            dataset.plan_patch_reads(entries, chain.is_input, self.apply_augmentations)
 
     def __len__(self) -> int:
         return len(self.mapping)
@@ -593,16 +598,18 @@ class DatasetIter(data.Dataset):
             self._say_why_a_case_is_materialized(x, a)
         elif not (needs_full_load or self.single_pass or _said_what_streaming_reads) and self.read_order.first_epoch():
             self._say_what_streaming_reads(x, a)
-        if x not in self._index_cache_lookup and needs_full_load:
+        if x not in self._index_cache and needs_full_load:
             if len(self._index_cache) >= self.buffer_size and not self.use_cache:
-                self._unload_data(self._index_cache[0])
+                self._unload_data(next(iter(self._index_cache)))
             self._load_data(x, a)
 
         self._declare_case_reads(index)
 
         for _group_src, group_dest, chain in _chains(self.groups_src):
             dataset = self.data[group_dest][x]
-            tensor = dataset.get_data(p, a, chain.patch_transforms, chain.is_input, self.apply_augmentations)
+            tensor = dataset.get_data(
+                p % dataset.get_size(a), a, chain.patch_transforms, chain.is_input, self.apply_augmentations
+            )
             # A copy's values, or a patch's, are not the session's image's: what a network keeps of it is not theirs.
             if "ImageToken" in dataset.cache_attributes[a] and (a or dataset.get_size(a) > 1):
                 dataset.cache_attributes[a].pop("ImageToken")

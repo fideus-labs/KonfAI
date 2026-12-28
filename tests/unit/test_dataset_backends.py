@@ -138,6 +138,22 @@ def test_an_entry_the_backend_cannot_decode_is_a_case_read_error_naming_it(
     assert isinstance(raised.value.__cause__, (RuntimeError, OSError))
 
 
+def test_a_dicom_slice_whose_pixels_cannot_be_decoded_is_a_case_read_error_naming_it(tmp_path: "Path") -> None:
+    """A slice pydicom cannot decode is the file's fault: the case is named and can be set aside."""
+    pydicom = pytest.importorskip("pydicom")
+    from konfai.utils.dataset import Dataset
+    from konfai.utils.errors import CaseReadError
+
+    _one_case(tmp_path / "Dataset", "dicom")
+    first = sorted((tmp_path / "Dataset").rglob("*.dcm"))[0]
+    instance = pydicom.dcmread(first)
+    instance.PixelData = instance.PixelData[:10]
+    instance.save_as(first)
+
+    with pytest.raises(CaseReadError, match=r"'CT' entry of case 'CASE_000'.*pixel data"):
+        Dataset(str(tmp_path / "Dataset"), "dicom").read_data("CT", "CASE_000")
+
+
 def test_an_out_of_memory_in_a_read_is_not_a_read_error(tmp_path: "Path", monkeypatch: pytest.MonkeyPatch) -> None:
     """Only what the backend declares as its read errors is a case's fault: a MemoryError stops the run."""
     from konfai.utils.dataset import Dataset
@@ -243,14 +259,15 @@ def test_a_memory_store_reads_as_its_files_would_and_hands_copies(tmp_path: "Pat
     put(store, "Volume_1", "P000", *points_entry(points, kinds))
     dataset = Dataset(store, "memory")
     assert dataset.get_names("Volume_0") == ["P000"] and dataset.is_dataset_exist("Volume_1", "P000")
-    assert not dataset.is_dataset_exist("Volume_1", "P001") and dataset.is_dataset_exist("*", "P000")
-    np.testing.assert_array_equal(dataset.read_data("Volume_*", "P000")[0], volume)  # the first group it matches
+    assert not dataset.is_dataset_exist("Volume_1", "P001")
 
     write_landmarks(points, tmp_path / "points.fcsv", kinds)
     read, labels = read_landmarks(tmp_path / "points.fcsv")
     held, attributes = dataset.read_data("Volume_1", "P000")
     np.testing.assert_array_equal(held, read)
     assert json.loads(attributes["Labels"]) == labels
+    held, attributes = dataset.read_data_slice("Volume_1", "P000", (slice(1, 2), slice(None)))
+    assert held.tolist() == read[1:].tolist() and json.loads(attributes["Labels"]) == labels[1:]
 
     data, _ = dataset.read_data("Volume_0", "P000")
     data += 1

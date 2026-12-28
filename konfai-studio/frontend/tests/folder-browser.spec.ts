@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
     return route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({ path, dirs: ["cases"], files: ["ct.nii.gz"], parent: path === "/data" ? null : "/data" }),
+      body: JSON.stringify({ path, dirs: ["cases"], files: ["ct.nii.gz"], unlisted: 12, parent: path === "/data" ? null : "/data" }),
     });
   });
   await page.goto("/tests/harness.html");
@@ -20,6 +20,7 @@ test("the path field has the focus on open, Escape closes, and a stale listing n
   const field = page.locator(".modal-path");
   await expect(field).toBeFocused();
   await expect(page.locator(".modal-list .dir")).toContainText(["cases"]);
+  await expect(page.locator(".modal-list")).toContainText("12 more, not listed");
 
   await page.locator(".modal-list .dir").last().click();
   await expect(field).toHaveValue("/data/cases");

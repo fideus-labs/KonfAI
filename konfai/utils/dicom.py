@@ -27,7 +27,7 @@ Reading one requires:
    columns plus their cross product for the z-axis).
 4. **CT intensity rescale**: RescaleSlope and RescaleIntercept convert stored pixel values to
    Hounsfield Units, mandatory for CT and absent or identity for MR.
-5. **Error handling**: missing tags, inconsistent slice spacing, colour slices, mixed orientations,
+5. **Error handling**: missing tags, inconsistent slice spacing, color slices, mixed orientations,
    repeated positions and unsupported transfer syntaxes are reported. A single-slice series takes
    ``SliceThickness``, or 1.0 mm when it carries none, and non-square pixels are read as they are.
 
@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-import re
 import shutil
 import threading
 from collections import OrderedDict
@@ -51,10 +50,7 @@ from typing import Any
 import numpy as np
 
 from konfai.utils.budget import budget_share
-from konfai.utils.errors import DatasetManagerError
-
-# Zero-padded slice filenames produced by :func:`write_dicom_series` (e.g. ``000001.dcm``).
-_SLICE_FILENAME_RE = re.compile(r"^\d{6}\.dcm$")
+from konfai.utils.errors import CaseReadError, DatasetManagerError
 
 #: How far the direction cosines of two slices of one series may differ (rounding in the header).
 _ORIENTATION_TOLERANCE = 1e-4
@@ -143,18 +139,6 @@ def _slice_position(ds: DicomDataset) -> float:
             return 0.0
 
 
-def sort_series(files: list[Path], *, stop_before_pixels: bool = False) -> list[DicomDataset]:
-    """Read and sort slices in anatomical order (ascending slice position).
-
-    ``files`` is an unsorted list of paths belonging to one DICOM series; the datasets come back
-    sorted by their position along the acquisition normal.
-    """
-    _require_pydicom()
-    datasets: list[DicomDataset] = [pydicom.dcmread(str(f), stop_before_pixels=stop_before_pixels) for f in files]
-    datasets.sort(key=_slice_position)
-    return datasets
-
-
 def _select_series(directory: str | Path, series_uid: str | None = None) -> tuple[str, list[tuple[Path, DicomDataset]]]:
     """The series ``series_uid`` names, or the folder's only one: its UID, and its files with their headers."""
     all_series = _discover_headers(directory)
@@ -183,8 +167,8 @@ def extract_geometry(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Extract origin, spacing and direction from a sorted DICOM series.
 
-    ``datasets`` are the slice datasets in anatomical order (from :func:`sort_series`). Returns
-    ``origin`` (3,), the physical position of the first voxel in mm; ``spacing`` (3,), in
+    ``datasets`` are the slice datasets in anatomical order (:func:`get_dicom_info`'s ``sorted_files``). Returns
+    ``origin`` (3,), the physical position of the first pixel in mm; ``spacing`` (3,), in
     KonfAI/SimpleITK ``(x, y, z)`` order in mm; and ``direction`` (9,), the row-major 3-by-3
     direction cosine matrix flattened. Raises ``DatasetManagerError`` when required geometry tags
     are missing or inconsistent.
@@ -287,56 +271,8 @@ def extract_geometry(
     return origin, spacing, direction
 
 
-# Pixel reading with CT rescale
-
-
-def read_volume(
-    datasets: list[DicomDataset],
-    *,
-    apply_rescale: bool = True,
-) -> np.ndarray:
-    """Stack sorted slices into a channel-first (1, Z, Y, X) float32 array.
-
-    ``datasets`` are sorted DICOM datasets (from :func:`sort_series`). ``apply_rescale`` applies
-    RescaleSlope / RescaleIntercept to convert stored pixel values to Hounsfield Units for CT, or to
-    physical signal units for modalities providing these tags; False keeps the raw stored integers.
-    Raises ``DatasetManagerError`` when pixel data cannot be read or slices have inconsistent shapes.
-    """
-    return _decode_slices(datasets, (slice(None), slice(None)), apply_rescale)[np.newaxis]
-
-
-def _decode_slices(datasets: list[DicomDataset], window: tuple[slice, slice], apply_rescale: bool) -> np.ndarray:
-    """The ``window`` (rows, columns) of every slice, stacked ``(Z, y, x)`` in float32, into one
-    buffer. Each plane is cut to the window BEFORE the cast and the rescale, which is the same
-    operation on the same values as on the whole plane: bit-identical."""
-    volume: np.ndarray | None = None
-    expected_shape: tuple[int, ...] | None = None
-    for i, ds in enumerate(datasets):
-        try:
-            plane = ds.pixel_array
-        except Exception as exc:
-            raise DatasetManagerError(
-                f"Cannot read pixel data from DICOM slice {i}.",
-                f"Transfer syntax or compression may be unsupported: {exc}",
-            ) from exc
-        if expected_shape is None:
-            expected_shape = plane.shape
-        elif plane.shape != expected_shape:
-            raise DatasetManagerError(
-                f"Inconsistent slice shape at index {i}: expected {expected_shape}, got {plane.shape}.",
-                "All slices in a series must have the same rows and columns.",
-            )
-        arr = plane[window].astype(np.float32)
-        if apply_rescale:
-            slope = float(getattr(ds, "RescaleSlope", 1.0))
-            intercept = float(getattr(ds, "RescaleIntercept", 0.0))
-            arr = arr * slope + intercept
-        if volume is None:
-            volume = np.empty((len(datasets), *arr.shape), dtype=np.float32)
-        volume[i] = arr
-    if volume is None:
-        raise DatasetManagerError("Series contains no readable slices.")
-    return volume
+def _rescale_tags(ds: DicomDataset) -> tuple[float, float]:
+    return float(getattr(ds, "RescaleSlope", 1.0)), float(getattr(ds, "RescaleIntercept", 0.0))
 
 
 #: What the plane cache may hold when no budget is declared; a declared budget gives it the cache
@@ -418,8 +354,7 @@ def _decoded_plane(path: Path, keep: bool = True) -> tuple[np.ndarray, float, fl
     ds = pydicom.dcmread(str(path), defer_size=_DCMREAD_DEFER_BYTES)
     plane = ds.pixel_array
     plane.flags.writeable = False  # shared across every region that hits the cache
-    slope = float(getattr(ds, "RescaleSlope", 1.0))
-    intercept = float(getattr(ds, "RescaleIntercept", 0.0))
+    slope, intercept = _rescale_tags(ds)
     if keep:
         _plane_cache.put(key, plane, slope, intercept)
     return plane, slope, intercept
@@ -428,15 +363,17 @@ def _decoded_plane(path: Path, keep: bool = True) -> tuple[np.ndarray, float, fl
 def _decode_cached_planes(
     files: list[Path], window: tuple[slice, slice], apply_rescale: bool, keep: bool = True
 ) -> np.ndarray:
-    """:func:`_decode_slices` off the plane cache: the same values, the same refusals, each plane
-    parsed and decoded at most once per pass instead of once per touching region."""
+    """The ``window`` (rows, columns) of the slices in ``files``, stacked ``(Z, y, x)`` in float32, each plane
+    parsed and decoded at most once per pass instead of once per touching region. A plane is cut to the window
+    BEFORE the cast and the rescale, which is the same operation on the same values as on the whole plane:
+    bit-identical."""
     volume: np.ndarray | None = None
     expected_shape: tuple[int, ...] | None = None
-    for i, path in enumerate(files):
+    for i, file in enumerate(files):
         try:
-            plane, slope, intercept = _decoded_plane(path, keep)
+            plane, slope, intercept = _decoded_plane(file, keep)
         except Exception as exc:
-            raise DatasetManagerError(
+            raise CaseReadError(
                 f"Cannot read pixel data from DICOM slice {i}.",
                 f"Transfer syntax or compression may be unsupported: {exc}",
             ) from exc
@@ -465,7 +402,7 @@ def get_dicom_info(
 ) -> dict[str, Any]:
     """Read DICOM series shape and geometry without decoding pixel data.
 
-    Memoised per directory and unbounded: a cohort read case by case would miss on every patch past a
+    Memoized per directory and unbounded: a cohort read case by case would miss on every patch past a
     bound. A series another process republished or added a slice to, in the directory or one below it, is
     read again: the memo is keyed by the inode and modification time of every directory it walks.
     ``write_dicom_series`` and :func:`forget_series` clear it. Callers that mutate the result must copy it
@@ -483,8 +420,7 @@ def get_dicom_info(
 @cache
 def _dicom_info(directory: str, series_uid: str | None, _state: tuple[tuple[int, int], ...]) -> dict[str, Any]:
     selected_uid, members = _select_series(directory, series_uid)
-    # The headers the discovery parsed, in the order sort_series puts them in: a stable sort on the
-    # slice position.
+    # The headers the discovery parsed, in anatomical order: a stable sort on the slice position.
     ordered = sorted(members, key=lambda member: _slice_position(member[1]))
     datasets = [header for _, header in ordered]
     origin, spacing, direction = extract_geometry(datasets)
@@ -506,7 +442,7 @@ def _dicom_info(directory: str, series_uid: str | None, _state: tuple[tuple[int,
 
 
 def forget_series() -> None:
-    """Drop every memoised series header and decoded plane: the next read sees the disk as it is."""
+    """Drop every memoized series header and decoded plane: the next read sees the disk as it is."""
     _dicom_info.cache_clear()
     _plane_cache.clear()
 
@@ -594,13 +530,23 @@ def write_dicom_series(
     from pydicom.dataset import FileDataset, FileMetaDataset
     from pydicom.uid import CTImageStorage, ExplicitVRLittleEndian, generate_uid
 
-    from konfai.utils.dataset.staging import _recover_orphaned_backup, _replaced_name, _retire_dead_debris
+    from konfai.utils.dataset.staging import (
+        _link_or_copy,
+        _recover_orphaned_backup,
+        _replaced_name,
+        _retire_dead_debris,
+    )
 
     data = np.asarray(volume)
     if data.ndim == 3:
         data = data[np.newaxis]
     if data.ndim != 4 or data.shape[0] != 1:
         raise DatasetManagerError(f"DICOM writing expects one scalar C-Z-Y-X channel, got shape {data.shape}.")
+    if max(data.shape[2:]) > 65535:
+        raise DatasetManagerError(
+            f"A DICOM slice holds at most 65535 rows and columns (Rows, Columns are 16-bit); got {list(data.shape[2:])}.",
+            "Write this volume in another format (mha, nii.gz, omezarr).",
+        )
 
     stored, slope, intercept = _encode_pixels(data[0])
     origin_array = np.asarray(origin if origin is not None else [0.0, 0.0, 0.0], dtype=np.float64)
@@ -618,12 +564,21 @@ def write_dicom_series(
     root.mkdir(parents=True, exist_ok=True)
     staging = root.with_name(f"{root.name}.{os.getpid()}.tmp")
     shutil.rmtree(staging, ignore_errors=True)
-    # Everything but the slices this function wrote (its NNNNNN.dcm naming) stays with the series.
+    replaced: dict[str, list[Path]] = {}
+    with contextlib.suppress(DatasetManagerError):  # no series there
+        replaced = discover_series(root)
+    if len(replaced) > 1:
+        raise DatasetManagerError(
+            f"'{root}' holds {len(replaced)} DICOM series: a series written there would replace them all.",
+            "Write to another folder, or leave one series in this one.",
+        )
+    # Every instance of the replaced series goes, at any depth, whatever its name; the other files stay.
+    instances = {path for files in replaced.values() for path in files}
     shutil.copytree(
         root,
         staging,
         symlinks=True,
-        ignore=lambda folder, names: [name for name in names if folder == str(root) and _SLICE_FILENAME_RE.match(name)],
+        ignore=lambda folder, names: [name for name in names if Path(folder) / name in instances],
         copy_function=_link_or_copy,
     )
 
@@ -646,6 +601,7 @@ def write_dicom_series(
         file_meta.TransferSyntaxUID = ExplicitVRLittleEndian
         file_meta.ImplementationClassUID = generate_uid()
         path = staging / f"{index + 1:06d}.dcm"
+        path.unlink(missing_ok=True)  # a kept file of that name is linked to its original
         dataset = FileDataset(str(path), {}, file_meta=file_meta, preamble=b"\0" * 128)
         dataset.SOPClassUID = CTImageStorage
         dataset.SOPInstanceUID = sop_uid
@@ -699,14 +655,6 @@ def write_dicom_series(
     return series_uid
 
 
-def _link_or_copy(source: str, target: str) -> None:
-    """Carry a file into the staged series under a second name, or as a copy where links are refused."""
-    try:
-        os.link(source, target)
-    except OSError:
-        shutil.copy2(source, target)
-
-
 # High-level convenience function
 
 
@@ -723,14 +671,14 @@ def read_dicom_series(
     RescaleIntercept (True) or keeps raw integers.
 
     Returns ``volume`` of shape (1, Z, Y, X) in float32, ``origin`` the physical origin of the first
-    voxel in mm (3,), ``spacing`` the voxel size in KonfAI/SimpleITK ``(x, y, z)`` order (3,), and
+    pixel in mm (3,), ``spacing`` the pixel size in KonfAI/SimpleITK ``(x, y, z)`` order (3,), and
     ``direction`` the row-major 3-by-3 direction cosine matrix, flat (9,). Raises
     ``DatasetManagerError`` on missing deps, missing tags, multi-series ambiguity or read errors.
     """
     _require_pydicom()
 
-    _selected_uid, members = _select_series(directory, series_uid)
-    datasets = sort_series([path for path, _ in members])
-    origin, spacing, direction = extract_geometry(datasets)
-    volume = read_volume(datasets, apply_rescale=apply_rescale)
+    info = get_dicom_info(directory, series_uid=series_uid)
+    whole = (slice(None), slice(None))
+    volume = _decode_cached_planes(info["sorted_files"], whole, apply_rescale, keep=False)[np.newaxis]
+    origin, spacing, direction = (np.array(info[key], np.float64) for key in ("origin", "spacing", "direction"))
     return volume, origin, spacing, direction

@@ -17,7 +17,7 @@
 """Where an experiment stands, read back from its workspace.
 
 Nothing here is accumulated. The stage is **derived** from what the runs actually wrote (the configs,
-the imported apps, the checkpoints, the predictions, the metric files, the job records), so it cannot
+the apps it ran, the checkpoints, the predictions, the metric files, the job records), so it cannot
 drift from reality, it survives a restart or a crash, and it is the same answer whether the session was
 driven from KonfAI Studio, from Claude Code, or by hand.
 
@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -44,6 +44,7 @@ from konfai.utils.uri import is_uri
 from ruamel.yaml.error import YAMLError
 
 from .config_io import load_yaml
+from .file_io import read_text_tail
 from .workflows import WORKFLOW_SPECS
 from .workspace import WORKFLOW_CONFIG_FILES, WORKFLOW_ROOT_KEYS
 
@@ -142,7 +143,7 @@ class Diagnosis:
     recoverable: bool  # False = a decision only the user can make (which data, which run to overwrite)
 
     def as_dict(self) -> dict[str, Any]:
-        return {"kind": self.kind, "summary": self.summary, "fix": self.fix, "recoverable": self.recoverable}
+        return asdict(self)
 
 
 # Ordered: the first match wins, so a specific cause is named before the bare traceback it arrived in.
@@ -247,7 +248,7 @@ MISSING_OUTPUTS = Diagnosis(
 def diagnose(text: str, *, status: str = "error") -> Diagnosis:
     """Read a failure from a log tail or an error string. Never returns None: an unmatched failure is
     still a failure, and saying "read the log" beats saying nothing."""
-    if status in {"killed", "cancelled"}:
+    if status == "killed":
         return CANCELLED
     lowered = (text or "").lower()
     for diagnosis, needles in DIAGNOSES:
@@ -256,8 +257,8 @@ def diagnose(text: str, *, status: str = "error") -> Diagnosis:
     return UNKNOWN
 
 
-ACTIVE_STATUS = frozenset({"queued", "running", "waiting"})
-FAILED_STATUS = frozenset({"error", "killed", "cancelled"})
+ACTIVE_STATUS = frozenset({"queued", "running"})
+FAILED_STATUS = frozenset({"error", "killed"})
 
 # A finished job of this kind leaves the experiment at this stage: the successor step, not "done".
 _JOB_KIND_STAGE: dict[str, str] = {
@@ -288,8 +289,6 @@ _EXPECTED_OUTPUT: dict[str, str] = {
 class Facts:
     """What the workspace shows. Every field is read back from disk: none of it is remembered."""
 
-    session: str = ""
-    workspace: str = ""
     dataset: str = ""
     groups: list[str] = field(default_factory=list)
     cases: int = 0
@@ -373,12 +372,9 @@ def stage_actions(stage: str, facts: Facts) -> list[str]:
     return kept or ["summarize_session"]
 
 
-def _names(root: Path, pattern: str, *, dirs: bool = False) -> list[str]:
-    """Sorted names matching a glob under ``root``: empty when the directory is not there yet."""
-    if not root.is_dir():
-        return []
-    found = {path.name for path in root.glob(pattern) if path.is_dir() == dirs}
-    return sorted(found)[:50]
+def _names(root: Path) -> list[str]:
+    """The run directories under ``root``, sorted: empty when it is not there yet."""
+    return sorted(path.name for path in root.glob("*") if path.is_dir())[:50]
 
 
 # A dataset scan costs ~700ms on a few dozen cases: too much to repeat every turn, and pointless: the
@@ -439,9 +435,9 @@ def _scan_dataset(path: Path) -> tuple[list[str], int]:
 def _app_runs(workspace: Path) -> tuple[list[str], list[str]]:
     """The apps this experiment ran by reference, newest first, and the predictions they wrote.
 
-    Such a run imports nothing under ``Apps/`` and writes outside ``Predictions/``. What it leaves is its
-    journal at the root of its output, whose first event (Session) names the app, and beside the journal one
-    folder per run, each holding the ``Prediction.yml`` it resolved."""
+    Such a run writes outside ``Predictions/``. What it leaves is its journal at the root of its output, whose
+    first event (Session) names the app, and beside the journal one folder per run, each holding the
+    ``Prediction.yml`` it resolved."""
     refs: list[str] = []
     runs: list[str] = []
     records = [(path.stat().st_mtime, path) for path in workspace.glob("**/konfai-session.jsonl")]
@@ -464,8 +460,8 @@ def _newest(*roots: Path) -> str:
     return max(found, key=lambda path: path.stat().st_mtime).name if found else ""
 
 
-def _dataset_from_config(path: Path, workflow: str = "train") -> tuple[str, list[str]]:
-    """The dataset root and the group names a workflow config points at.
+def _dataset_from_config(path: Path) -> tuple[str, list[str]]:
+    """The dataset root and the group names a training config points at.
 
     Parsed with the safe YAML loader, never with KonfAI's own ``Config``: *reading* a KonfAI config
     rewrites it on disk, and a state probe must leave the experiment exactly as it found it.
@@ -474,7 +470,7 @@ def _dataset_from_config(path: Path, workflow: str = "train") -> tuple[str, list
         data = load_yaml(path.read_text(encoding="utf-8"))
     except (OSError, YAMLError):
         return "", []
-    root = data.get(WORKFLOW_ROOT_KEYS.get(workflow, "Trainer")) if isinstance(data, dict) else None
+    root = data.get(WORKFLOW_ROOT_KEYS["train"]) if isinstance(data, dict) else None
     dataset = root.get("Dataset") if isinstance(root, dict) else None
     if not isinstance(dataset, dict):
         return "", []
@@ -498,48 +494,32 @@ def _attempts(jobs: list[dict[str, Any]]) -> int:
     return failed
 
 
-def collect_facts(
-    workspace: Path,
-    *,
-    session: str = "",
-    jobs: list[dict[str, Any]] | None = None,
-    latest_job: dict[str, Any] | None = None,
-    dataset: str = "",
-    groups: list[str] | None = None,
-    cases: int = 0,
-) -> Facts:
-    """Read an experiment's workspace. ``jobs`` are its job records newest first; ``dataset``/``groups``/
-    ``cases`` are what the caller already knows about the input data (it lives outside the workspace).
-    Everything else comes off disk."""
-    history = jobs if jobs is not None else ([latest_job] if latest_job else [])
-    job = latest_job or (history[0] if history else {}) or {}
+def collect_facts(workspace: Path, *, jobs: list[dict[str, Any]] | None = None, dataset: str = "") -> Facts:
+    """Read an experiment's workspace. ``jobs`` are its job records newest first; ``dataset`` is where the caller
+    knows the input data to be (it lives outside the workspace). Everything else comes off disk."""
+    history = jobs or []
+    job = history[0] if history else {}
+    groups: list[str] = []
+    cases = 0
     if not dataset:
-        train_config = workspace / WORKFLOW_CONFIG_FILES.get("train", "Config.yml")
-        dataset, config_groups = _dataset_from_config(train_config)
-        # A config writes the dataset for the cwd the job runs in, which is the workspace ("./Dataset").
-        # Kept relative it resolves against whoever is asking instead: the scan below found nothing, so
-        # the state reported 0 cases, and the path it handed on opened for no tool that received it.
+        dataset, groups = _dataset_from_config(workspace / WORKFLOW_CONFIG_FILES["train"])
+        # A config writes the dataset for the cwd the job runs in, which is the workspace ("./Dataset"):
+        # kept relative, it would resolve against the cwd of whoever asks.
         if dataset and not is_uri(dataset) and not Path(dataset).expanduser().is_absolute():
             dataset = str((workspace / dataset).resolve())
-        groups = groups or config_groups
     if dataset and not groups:  # a path is not knowledge of the data: read its structure
-        groups, scanned_cases = _scan_dataset(Path(dataset).expanduser())
-        cases = cases or scanned_cases
-    imported = _names(workspace / "Apps", "*", dirs=True)
-    run_apps, app_predictions = _app_runs(workspace)
+        groups, cases = _scan_dataset(Path(dataset).expanduser())
+    apps, app_predictions = _app_runs(workspace)
     session_predictions = sorted({path.name for path in workspace.glob("**/Predictions/*") if path.is_dir()})
     return Facts(
-        session=session,
-        workspace=str(workspace),
         dataset=dataset,
-        groups=sorted(groups or []),
+        groups=sorted(groups),
         cases=cases,
         configs=[name for name in sorted(WORKFLOW_CONFIG_FILES.values()) if (workspace / name).is_file()],
-        # An imported app lands in the workspace as its own directory, so it is a fact like any other.
-        apps=[*imported, *(ref for ref in run_apps if ref not in imported)],
-        checkpoints=_names(workspace / "Checkpoints", "*", dirs=True),
+        apps=apps,
+        checkpoints=_names(workspace / "Checkpoints"),
         predictions=[*session_predictions, *app_predictions][:50],
-        evaluations=_names(workspace / "Evaluations", "*", dirs=True),
+        evaluations=_names(workspace / "Evaluations"),
         metrics=sorted({path.name for path in workspace.glob("**/Metric_*.json")})[:50],
         inspections=sorted(path.parent.name for path in workspace.glob("Scout/*/report.json"))[:50],
         run=str(job.get("run_name") or "") or _newest(workspace / "Checkpoints", workspace / "Predictions"),
@@ -628,19 +608,6 @@ def state_line(state: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
-def log_tail(path: Path, *, limit: int = 4000) -> str:
-    """The tail of a job log: enough to diagnose, never the whole file."""
-    try:
-        size = path.stat().st_size
-        with path.open(encoding="utf-8", errors="replace") as handle:
-            if size > limit:
-                handle.seek(size - limit)
-                handle.readline()
-            return handle.read()
-    except OSError:
-        return ""
-
-
 def job_diagnosis(job: dict[str, Any], log_path: Path | None) -> dict[str, Any] | None:
     """Diagnose a terminal-bad job from its recorded error and its log tail; None when it did not fail."""
     status = str(job.get("status") or "")
@@ -648,5 +615,5 @@ def job_diagnosis(job: dict[str, Any], log_path: Path | None) -> dict[str, Any] 
         return None
     text = str(job.get("error") or "")
     if log_path is not None and not text:
-        text = log_tail(log_path)
+        text = read_text_tail(log_path, max_lines=60)
     return diagnose(text, status=status).as_dict()

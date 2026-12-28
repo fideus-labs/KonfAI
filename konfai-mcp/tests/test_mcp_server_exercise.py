@@ -11,6 +11,8 @@ import pytest
 
 fastmcp = pytest.importorskip("fastmcp")
 
+from mcp_test_helpers import metric_json  # noqa: E402
+
 
 def test_the_first_tqdm_line_of_a_stage_carries_no_metric() -> None:
     from konfai_mcp.live_parse import parse_live_metric_line
@@ -76,8 +78,19 @@ def test_case_names_follow_the_staging_order(load_mcp_server: Callable[[], Modul
     mcp_server = load_mcp_server()
     names = mcp_server._case_names({"inputs": [["a.mha", "b.mha"], ["m1.mha"]]})
     assert names == {"P000": ["a.mha", "m1.mha"], "P001": ["b.mha", None]}
-    assert mcp_server._case_names({"extra": {"inputs": [["x.nii.gz"]]}}) == {"P000": ["x.nii.gz"]}
     assert mcp_server._case_names({"ref": "r"}) is None
+
+
+@pytest.mark.usefixtures("workspace_root")
+def test_a_delete_naming_another_session_removes_nothing(load_mcp_server: Callable[[], ModuleType]) -> None:
+    server = load_mcp_server()
+    for name in ("kept", "current"):
+        server.session(action="create", name=name)
+    with pytest.raises(ValueError, match="delete acts on the current session, 'current': switch to 'kept' first"):
+        server.session(action="delete", name="kept")
+    assert {"kept", "current"} <= set(server.WORKSPACE_LAYOUT.available_sessions())
+    server.session(action="create", name="Lung Seg!")
+    assert server.session(action="delete", name="Lung Seg!")["deleted"] == "Lung_Seg_"
 
 
 @pytest.mark.usefixtures("workspace_root")
@@ -210,7 +223,8 @@ def test_fidopt_run_leaves_the_corpus_to_fidopt_and_holds_its_default_gpu(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, load_mcp_server: Callable[[], ModuleType]
 ) -> None:
     fake = tmp_path / "fidopt"
-    fake.write_text("#!/bin/sh\n")
+    fake.write_text('#!/bin/sh\necho \'{"methods": [{"name": "lungmask"}]}\'\n')
+    fake.chmod(0o755)
     monkeypatch.setenv("KONFAI_MCP_FIDOPT", str(fake))
     monkeypatch.setenv("KONFAI_MCP_FIDOPT_ALLOWED", "check,run")
     monkeypatch.delenv("FIDOPT_DATA", raising=False)
@@ -222,9 +236,8 @@ def test_fidopt_run_leaves_the_corpus_to_fidopt_and_holds_its_default_gpu(
     first = mcp_server.FIDOPT.prepare_run("check", "lungmask", "", None, None, False, None)
     second = mcp_server.FIDOPT.prepare_run("check", "lungmask", "", None, None, False, ["--gpu", "1"])
     assert first["run_name"] != second["run_name"]  # one folder per launch
-    assert first["gpu"] == [] and second["gpu"] == [1]
-    # run without --gpu holds FidOpt's own default: GPU 0, or none when CUDA_VISIBLE_DEVICES hides every GPU
-    assert derived["gpu"] == [0]
+    # without --gpu a job holds FidOpt's own default: GPU 0, or none when CUDA_VISIBLE_DEVICES hides every GPU
+    assert first["gpu"] == [0] and second["gpu"] == [1] and derived["gpu"] == [0]
     assert (
         mcp_server.FIDOPT.prepare_run("run", "lungmask", "LCTSC_Seg", None, None, False, ["--gpu", "cpu"])["gpu"] == []
     )
@@ -236,8 +249,6 @@ def test_fidopt_run_leaves_the_corpus_to_fidopt_and_holds_its_default_gpu(
 def test_compare_runs_pairs_a_metric_under_two_names_and_cases_by_recorded_input(
     load_mcp_server: Callable[[], ModuleType],
 ) -> None:
-    from test_mcp_server_run_records import _metric_json
-
     mcp_server = load_mcp_server()
 
     async def scenario() -> dict:
@@ -251,7 +262,7 @@ def test_compare_runs_pairs_a_metric_under_two_names_and_cases_by_recorded_input
             ):
                 metrics = workspace / "AppEvaluations" / run / "Metric_TRAIN.json"
                 metrics.parent.mkdir(parents=True, exist_ok=True)
-                payload = json.loads(_metric_json(name, values))
+                payload = json.loads(metric_json(name, values))
                 if run != "EXPERIMENT":  # only the app run declares a direction, under its own name
                     payload["directions"] = {name: "max"}
                 metrics.write_text(json.dumps(payload), encoding="utf-8")
