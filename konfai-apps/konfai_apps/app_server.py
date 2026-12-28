@@ -929,11 +929,11 @@ def submit_job():
                     if unknown:
                         raise HTTPException(400, f"Unknown GPU id(s): {unknown}")
                     gpu_list: list[int] | None = requested
-                else:
-                    gpu_list = [] if SERVER_STATE.gpu_semaphores else None  # none named: the first free one
+                else:  # none named: the first free one, unless the client asks for the CPU
+                    gpu_list = [] if SERVER_STATE.gpu_semaphores and cpu is None else None
 
                 if gpu_list is None:
-                    cmd += ["--cpu", str(cpu)]
+                    cmd += ["--cpu", str(cpu or 1)]
 
                 for name, groups in uploads.items():
                     for group in groups:
@@ -986,7 +986,7 @@ async def infer(
     prediction_file: Annotated[str, Form()] = "Prediction.yml",
     options: Annotated[str, Form()] = "{}",  # JSON, validated against REMOTE_OPTION_FIELDS
     gpu: Annotated[str | None, Form()] = "",  # CSV "0,1"
-    cpu: Annotated[int, Form()] = 1,
+    cpu: Annotated[int | None, Form()] = None,
     quiet: Annotated[bool, Form()] = False,
 ):
     """Submit an inference job: ``konfai-apps infer`` on the uploaded ``inputs``."""
@@ -1021,7 +1021,7 @@ async def evaluate(
     evaluation_file: Annotated[str, Form()] = "Evaluation.yml",
     options: Annotated[str, Form()] = "{}",  # JSON, validated against REMOTE_OPTION_FIELDS
     gpu: Annotated[str | None, Form()] = "",
-    cpu: Annotated[int, Form()] = 1,
+    cpu: Annotated[int | None, Form()] = None,
     quiet: Annotated[bool, Form()] = False,
 ):
     """Submit an evaluation job: ``konfai-apps eval`` of the uploaded ``inputs`` against ``gt``, within ``mask``."""
@@ -1046,7 +1046,7 @@ async def uncertainty(
     uncertainty_file: Annotated[str, Form()] = "Uncertainty.yml",
     options: Annotated[str, Form()] = "{}",  # JSON, validated against REMOTE_OPTION_FIELDS
     gpu: Annotated[str | None, Form()] = "",
-    cpu: Annotated[int, Form()] = 1,
+    cpu: Annotated[int | None, Form()] = None,
     quiet: Annotated[bool, Form()] = False,
 ):
     """Submit an uncertainty job: ``konfai-apps uncertainty`` on the uploaded inference stacks (``inputs``)."""
@@ -1072,7 +1072,7 @@ async def inspect(
     mask_groups: Annotated[str | None, Form()] = None,
     options: Annotated[str, Form()] = "{}",  # JSON, validated against REMOTE_OPTION_FIELDS: provider, depth, labels
     gpu: Annotated[str | None, Form()] = "",
-    cpu: Annotated[int, Form()] = 1,
+    cpu: Annotated[int | None, Form()] = None,
     quiet: Annotated[bool, Form()] = False,
 ):
     """Submit an inspection job: ``konfai-apps inspect`` on what the app read then what it wrote (``inputs``) and
@@ -1101,7 +1101,7 @@ async def pipeline(
     uncertainty_file: Annotated[str, Form()] = "Uncertainty.yml",
     options: Annotated[str, Form()] = "{}",  # JSON, validated against REMOTE_OPTION_FIELDS
     gpu: Annotated[str | None, Form()] = "",
-    cpu: Annotated[int, Form()] = 1,
+    cpu: Annotated[int | None, Form()] = None,
     quiet: Annotated[bool, Form()] = False,
 ):
     """Submit a pipeline job: ``konfai-apps pipeline``, the inference of ``inputs``, its evaluation against ``gt``
@@ -1148,7 +1148,7 @@ async def run(
     runner_args: Annotated[list[str] | None, Form()] = None,  # NAME=VALUE each, which the runner checks
     options: Annotated[str, Form()] = "{}",
     gpu: Annotated[str | None, Form()] = "",
-    cpu: Annotated[int, Form()] = 1,
+    cpu: Annotated[int | None, Form()] = None,
     quiet: Annotated[bool, Form()] = False,
 ):
     """Run the installed runner ``runner`` (``_runner``) on ``app_name`` and the uploaded ``inputs``: a job like the
@@ -1178,7 +1178,7 @@ async def fine_tune(
     lr: Annotated[float | None, Form()] = None,
     options: Annotated[str, Form()] = "{}",  # JSON, validated against REMOTE_OPTION_FIELDS
     gpu: Annotated[str | None, Form()] = "",
-    cpu: Annotated[int, Form()] = 1,
+    cpu: Annotated[int | None, Form()] = None,
     quiet: Annotated[bool, Form()] = False,
 ):
     """Submit a fine-tuning job: ``konfai-apps fine-tune`` on ``dataset``, a dataset folder uploaded as one zip that the

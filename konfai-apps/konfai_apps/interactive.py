@@ -269,8 +269,9 @@ def ask(stdin: TextIO, stdout: Any, sent: dict, log: MutableSequence[str], every
     """Send ``sent`` to a session and read its answer, the other lines kept in ``log``: its refusal, the Prediction it
     caused (an Object add or update), or the event as the session took it. With ``every``, the list of every message
     it said of ``sent``, the answer last: an Object as taken, an incremental session's events of its outputs."""
-    stdin.write(json.dumps(sent) + "\n")
-    stdin.flush()
+    with suppress(OSError):  # the pipe of a session that stopped: what it last said, read below, tells why
+        stdin.write(json.dumps(sent) + "\n")
+        stdin.flush()
     predicting = sent.get("type") == "Object" and sent.get("kind") != "remove"  # a malformed one: refused
     said = []
     for line in stdout:

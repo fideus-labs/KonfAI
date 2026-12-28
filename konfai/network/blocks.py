@@ -180,7 +180,7 @@ class ResBlock(network.ModuleArgsDict):
             if activation is not None:
                 self.add_module(f"Activation_{i}", activation, alias=alias[2])
 
-            if in_channels != out_channels:
+            if in_channels != out_channels or block_config.stride != 1:
                 self.add_module(
                     "Conv_skip",
                     get_torch_module("Conv", dim)(

@@ -21,6 +21,7 @@ import torch
 import torch.nn.functional as F
 from konfai.data.patching import ModelPatch
 from konfai.network import blocks, network
+from konfai.utils.errors import ConfigError
 
 # Reference ConvNeXt checkpoint URLs and the (depths, dims) that reproduce them:
 # convnext_tiny_1k:  https://dl.fbaipublicfiles.com/convnext/convnext_tiny_1k_224_ema.pth
@@ -183,6 +184,11 @@ class ConvNextEncoder(network.ModuleArgsDict):
         dim: int,
     ):
         super().__init__()
+        if len(widths) != len(depths):
+            raise ConfigError(
+                f"ConvNeXt expects one width per stage, got {len(widths)} widths for {len(depths)} depths.",
+                "Give 'widths' and 'depths' the same length.",
+            )
         self.add_module(
             "ConvNextStem",
             ConvNextStem(in_channels, widths[0], dim=dim),

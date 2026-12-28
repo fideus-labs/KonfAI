@@ -453,6 +453,12 @@ a TotalSegmentator app's labels was a pixel off the authors' tool
 axis alone
 - **resample**: a result brought back from `shape`, `scale` or `grid: zoom` is right for a case whose header lacks a
 spacing, an origin or a direction: most of it came back as zeros
+- **train**: a learning rate given while a training runs, or with `--lr` on a resume, starts the decay of a
+`PolyLRScheduler` that has a `current_step`: the next step went on from `current_step`, so the rate fell at once
+- **data**: a `Mask` of one channel masks every channel of a volume, where it stopped with an `IndexError`
+- **model**: a residual block with a stride and as many channels out as in (`UNet` with `block_type: Res`) strides its
+skip too, where the sum stopped on two sizes
+- **model**: `ConvNeXt` refuses `widths` and `depths` of different lengths: with fewer widths, the last stages were left out
 - **train**: a score that is NaN, as a Dice over background alone, is no score: as the first one, it stayed the best, so
 `save_checkpoint_mode: BEST` deleted every later checkpoint and early stopping ended the run
 - **predictor**: a prediction keeps the weights it began with. Run with `resume_latest.pt` beside its training, it read
@@ -553,6 +559,8 @@ transform or a forward; a class that computes with what KonfAI Edge alone lends 
 - **apps**: an app of the Hub is read at one commit for a whole run, a pipeline or a session: when its repository moved
 meanwhile, the config of one commit could run with the files of another. A program that keeps an app open sees an
 update another run downloaded at its next run, a minute later at most; `--force-update` alone downloads one, as before
+- **apps**: `--cpu` with `--host` runs on the server's CPU: it was ignored when the server had a GPU
+- **apps**: a message to a session that stopped is answered with what the session last said, not `Broken pipe`
 - **apps**: a run lists the Hub once instead of once a file, and never with `HF_HUB_OFFLINE` set
 - **apps**: a download or a listing cut short no longer leaves the cache on a commit it holds in part, which an offline
 run then took for the whole app

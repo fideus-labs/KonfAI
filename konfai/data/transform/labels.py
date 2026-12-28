@@ -46,7 +46,7 @@ class Mask(Transform):
     """Set everything outside a mask to a constant.
 
     Per-pixel: a region needs only the part of the mask that lines up with it, which the dispatcher
-    hands over. The mask is assumed aligned to the volume.
+    hands over. The mask is assumed aligned to the volume; one of a single channel masks every channel.
     """
 
     def __init__(self, path: str = "./default.mha", value_outside: int = 0) -> None:
@@ -63,7 +63,8 @@ class Mask(Transform):
 
     def _apply(self, tensor: torch.Tensor, mask: torch.Tensor | np.ndarray) -> torch.Tensor:
         # Index on the tensor's own device so the mask works whether the volume is on CPU or GPU.
-        tensor[torch.as_tensor(mask, device=tensor.device) == 0] = self.value_outside
+        outside = torch.as_tensor(mask, device=tensor.device) == 0
+        tensor[outside.expand(tensor.shape[: outside.dim()])] = self.value_outside  # one channel masks them all
         return tensor
 
     def _cached_mha(self) -> torch.Tensor:
@@ -110,7 +111,8 @@ class Mask(Transform):
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         mask = self._mask(name, None)
-        if tuple(mask.shape) != tuple(tensor.shape[: len(mask.shape)]):
+        expected = tuple(tensor.shape[: len(mask.shape)])
+        if tuple(mask.shape) not in (expected, (1, *expected[1:])):
             raise TransformError(
                 f"'Mask' reads '{self.path}' for case '{name}' with the shape {list(mask.shape)}, where the"
                 f" tensor it masks has {list(tensor.shape)}.",

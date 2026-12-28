@@ -384,6 +384,11 @@ def test_nested_unet_refuses_attention_it_does_not_have() -> None:
         NestedUNet(dim=2, channels=[1, 8, 16, 32], attention=True)
 
 
+def test_convnext_refuses_widths_and_depths_of_different_lengths() -> None:
+    with pytest.raises(ConfigError, match="3 widths for 4 depths"):
+        ConvNeXt(dim=2, depths=[1, 1, 1, 1], widths=[4, 8, 16])
+
+
 # --------------------------------------------------------------------------------------
 # The documented catalog: every model class listed in
 # docs/source/reference/components/models.md constructs and runs a tiny forward.

@@ -455,13 +455,28 @@ def test_submit_job_auto_mode_waits_for_one_free_gpu(
     captured = _capture_submit_gpu(
         monkeypatch,
         tmp_path,
-        {"inputs": None, "gt": None, "mask": None, "gpu": "", "cpu": 1, "quiet": False},
+        {"inputs": None, "gt": None, "mask": None, "gpu": "", "cpu": None, "quiet": False},
         gpu_ids=[0, 1],
     )
 
     # Empty selection with GPUs present: [] asks acquire_gpus for any one free GPU, no 503.
     assert captured["gpus"] == []
     assert "--cpu" not in captured["cmd"]
+
+
+def test_submit_job_runs_on_the_cpu_a_client_asks_for_though_a_gpu_is_free(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    captured = _capture_submit_gpu(
+        monkeypatch,
+        tmp_path,
+        {"inputs": None, "gt": None, "mask": None, "gpu": "", "cpu": 2, "quiet": False},
+        gpu_ids=[0, 1],
+    )
+
+    assert captured["gpus"] is None
+    assert captured["cmd"][captured["cmd"].index("--cpu") + 1] == "2"
 
 
 def test_submit_job_auto_mode_falls_back_to_cpu_without_gpus(

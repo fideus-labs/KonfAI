@@ -1448,6 +1448,8 @@ class Network(ModuleArgsDict, ABC):
             if hasattr(sched, "initial_lr"):
                 sched.initial_lr = new_lr
             sched.last_epoch = 0
+            if hasattr(sched, "first_step"):  # PolyLRScheduler's current_step: the new rate is the start of its decay
+                sched.first_step = 0
             if hasattr(sched, "_last_lr"):
                 sched._last_lr = [new_lr for _ in sched._last_lr]
 

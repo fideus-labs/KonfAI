@@ -18,7 +18,10 @@
 refuses, answers again and journals."""
 
 import json
+import subprocess
+import sys
 import uuid
+from contextlib import suppress
 from pathlib import Path
 
 import numpy as np
@@ -32,6 +35,7 @@ from konfai_apps.interactive import (  # noqa: E402
     Events,
     _comparable,
     _compare,
+    ask,
     content_hash,
     event,
     journal_run,
@@ -121,6 +125,20 @@ def test_a_session_takes_refuses_answers_again_and_journals(
     session.close()
     journal = [json.loads(line) for line in (tmp_path / "out" / JOURNAL).read_text().splitlines()]
     assert journal == [message for index, message in enumerate(said) if "refused" not in message and index != 4]
+
+
+def test_a_message_to_a_session_that_stopped_says_what_the_session_last_said() -> None:
+    process = subprocess.Popen(
+        [sys.executable, "-c", "print('No module named demo')"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    process.wait()
+    with process.stdout, pytest.raises(RuntimeError, match="the session stopped: No module named demo"):
+        ask(process.stdin, process.stdout, {"type": "Session", "id": "1"}, [])
+    with suppress(OSError):  # what the pipe still holds
+        process.stdin.close()
 
 
 def test_a_failed_prediction_ends_the_session_until_a_session_event_and_a_removed_image_takes_its_objects(

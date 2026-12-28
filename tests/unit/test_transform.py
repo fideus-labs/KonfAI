@@ -1609,6 +1609,25 @@ def test_a_streamed_mask_refuses_a_mask_off_the_stage_input_grid(tmp_path: Path)
     assert out.shape == (1, 2, 8, 8)
 
 
+def test_a_mask_of_one_channel_masks_every_channel_whole_or_by_region(tmp_path: Path) -> None:
+    pytest.importorskip("SimpleITK")
+    store = Dataset(tmp_path / "source", "mha")
+    values = np.ones((1, 8, 8, 8), dtype=np.uint8)
+    values[:, :3] = 0
+    store.write("MASK", "CASE", values, _geometry())
+    mask = Mask(path="MASK", value_outside=-1)
+    mask.set_datasets([store])
+    volume = torch.arange(2 * 8**3, dtype=torch.float32).reshape(2, 8, 8, 8)
+    expected = volume.clone()
+    expected[:, :3] = -1
+
+    assert torch.equal(mask("CASE", volume.clone(), Attribute()), expected)
+    rows = (slice(2, 5), slice(0, 8), slice(0, 8))
+    context = RegionContext(source=rows, target=rows, source_shape=(8, 8, 8))
+    region = mask.stream_region("CASE", volume[:, 2:5].clone(), context, Attribute())
+    assert torch.equal(region, expected[:, 2:5])
+
+
 def test_a_streamed_mask_declares_the_windows_of_the_mask_it_will_read(tmp_path: Path, monkeypatch) -> None:
     """Handed the contexts a sweep will hand ``stream_region``, a dataset mask declares to its
     dataset the windows ``stream_region`` then reads, in that order. A ``.mha`` mask has no dataset

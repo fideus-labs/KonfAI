@@ -701,6 +701,16 @@ def test_rebase_lr_makes_a_live_change_stick_past_the_scheduler() -> None:
     assert net.optimizer.param_groups[0]["lr"] == new_lr * _GAMMA
 
 
+def test_rebase_lr_starts_the_decay_of_a_scheduler_that_began_past_zero() -> None:
+    # `current_step` places the first step in the decay; a rebased rate is the start of a decay of its own.
+    net, scheduler, _ = _make_net(lambda opt: PolyLRScheduler(opt, 0.01, max_steps=100, current_step=40))
+
+    net.rebase_lr(0.05)
+    scheduler.step()
+
+    assert net.optimizer.param_groups[0]["lr"] == pytest.approx(0.05 * 0.99**0.9)
+
+
 def test_apply_tunables_changes_it_validation_and_audits(tmp_path: Path, monkeypatch) -> None:
     trainer = _build_trainer(tmp_path, monkeypatch, ["run"])
     trainer.it = 40
