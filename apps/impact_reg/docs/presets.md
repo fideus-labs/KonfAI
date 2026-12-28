@@ -9,16 +9,16 @@ lists them; `show NAME` prints what one runs, needs and tunes, with every parame
 | Preset | Engine | Stages | Similarity | Masks | A pair too large for the device |
 |---|---|---|---|---|---|
 | `Elastix#rigid` | elastix | rigid | mutual information | yes | whole preset on a coarse copy |
-| `Elastix#rigid_bspline` | elastix | rigid, B-spline (16 mm grid) | mutual information | yes | coarse copy, then B-spline on native tiles |
-| `Elastix#impact_static` | elastix-IMPACT | rigid (MI), B-spline (20 mm) | IMPACT: MIND (L1) and TotalSegmentator MR `TS/M730` (soft Dice), last decoder layer at the two coarse levels, segmentation head at the two fine ones; features extracted once (Static); plus MI | yes | coarse copy only |
+| `Elastix#rigid_bspline` | elastix | rigid, B-spline (grid of 8 pixels) | mutual information | yes | coarse copy, then B-spline on native tiles |
+| `Elastix#impact_static` | elastix-IMPACT | rigid (MI), B-spline (grid of 10 pixels) | IMPACT: MIND (L1) and TotalSegmentator MR `TS/M730` (soft Dice), last decoder layer at the two coarse levels, segmentation head at the two fine ones; features extracted once (Static); plus MI | yes | coarse copy only |
 | `ConvexAdam#coarse` | itk-impact | coupled-convex coarse search | IMPACT on MIND | yes | coarse copy only |
 | `ConvexAdam#composite` | itk-impact | coarse search, Adam refinement (80 steps) | IMPACT on MIND (L2) | yes | coarse copy, then the refinement on native tiles |
-| `ConvexAdam#impact_cbct` | itk-impact | coarse search, Adam refinement | IMPACT on TotalSegmentator MR `TS/M730` layer 2 (`'01'`, L2) | yes | coarse copy, then the refinement on native tiles |
+| `ConvexAdam#impact_cbct` | itk-impact | coarse search, Adam refinement | IMPACT on MIND (L2) and TotalSegmentator MR `TS/M730` layer 2 (`'01'`, L2) | yes | coarse copy, then the refinement on native tiles |
 | `ConvexAdam#impact_mrct` | itk-impact | coarse search alone | IMPACT on the segmentation head of `TS/M730` (`'00000001'`, L2) and MIND (L2) | yes | coarse copy only |
 | `FireANTs#syn` | FireANTs | rigid, affine (MI), SyN | local correlation | yes | coarse copy, then SyN on native tiles |
 | `FireANTs#impact` | FireANTs | rigid, affine (MI), SyN | IMPACT: early layers of TotalSegmentator CT `TS/M291` (`'01'`, local correlation of l2-normalized features) | yes | coarse copy, then SyN on native tiles |
 | `FireANTs#anatomix` | FireANTs | rigid, affine (MI), SyN (step 0.5, warp smoothed at 1 pixel) | IMPACT on anatomix and MIND, extracted once and reduced to their main components | yes | coarse copy, then SyN on native tiles |
-| `FireANTs#impact_mrct` | FireANTs | rigid, affine (MI), SyN (step 0.5, warp smoothed at 1 pixel) | IMPACT on `TS/M730` layer 7 (`'0000001'`) and MIND, extracted once and reduced to their main components | yes | coarse copy, then SyN on native tiles |
+| `FireANTs#impact_mrct` | FireANTs | rigid, affine (MI), SyN | IMPACT on `TS/M730` layer 7 (`'0000001'`) and MIND, extracted once and reduced to their main components | yes | coarse copy, then SyN on native tiles |
 
 Every elastix and FireANTs deformable preset starts with its own rigid or affine stage, so a pair that starts
 centimeters apart needs no separate rigid run; the ConvexAdam presets have none, their coarse search covering a few
@@ -50,8 +50,8 @@ image around them: `ConvexAdam#impact_mrct`, like `Elastix#impact_static`, regis
 on a coarse copy only (on native tiles it fell from 0.641 to 0.576 on head and neck).
 
 **The settings were chosen for general use**, on cases the benchmark below does not report: `Elastix#impact_static`'s
-20 mm grid halves the folded pixels of its 14 mm one at the same MR/CT Dice, and `FireANTs#anatomix`'s smaller step and
-smoother warp keep its field from folding (4.5 % of the pixels on abdominal MR/CT before, 0.06 % after) at the same
+grid of 10 pixels halves the folded pixels of a grid of 7 at the same MR/CT Dice, and `FireANTs#anatomix`'s smaller step
+and smoother warp keep its field from folding (4.5 % of the pixels on abdominal MR/CT before, 0.06 % after) at the same
 accuracy. `ConvexAdam#composite` keeps the regularization that suits CT/CT, its pair; on another pair,
 `--set regularization_weight=2.5` trades a little Dice for a smoother field (three to six times fewer folded pixels for
 about 0.02 less Dice, measured with itk-impact 0.1.1).
