@@ -2022,6 +2022,8 @@ class LocalAppRepository(AppRepositoryInfo):
                     req = Requirement(line)
                 except InvalidRequirement:
                     continue
+                if req.marker and not req.marker.evaluate():
+                    continue
                 name = canonicalize_name(req.name)
                 version = installed_version(name, "")
                 if name in ("konfai", "konfai-apps"):
@@ -2438,15 +2440,15 @@ class LocalAppRepositoryFromHF(LocalAppRepository):
         """The app's files. Every read of an app starts here: one kept open (in Slicer, say) settles its commit again
         a minute on, and its metadata with it."""
         if not self._held and time.time() - self._settled > 60:
-            repo_at, preset = self._repo_at, self._preset
+            held = dict(vars(self))
             self._settle()
-            if self._repo_at != repo_at:
+            if self._repo_at != held["_repo_at"]:
                 try:
                     super().__init__(self._app_name)
                 except BaseException:
-                    self._repo_at = repo_at  # the files stay those of the metadata held
+                    vars(self).update(held | {"_settled": self._settled})  # the app stays the one held
                     raise
-                self._preset = preset
+                self._preset = held["_preset"]
         cached = LocalAppRepositoryFromHF.get_cached_filenames(self._repo_at, self._app_name)
         return (not self._force_update and cached) or self._listed(self._repo_at)
 

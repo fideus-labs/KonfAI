@@ -101,7 +101,7 @@ function Canvas({
               onLoaded?.(nv);
             }
           })
-          .catch(fail);
+          .catch(() => void fail().catch(() => undefined)); // the next load does not wait for the reason
       });
   }, [path, onDims]);
 

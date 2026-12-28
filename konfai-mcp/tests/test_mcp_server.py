@@ -424,7 +424,9 @@ def test_a_loopback_server_without_a_token_answers_only_loopback_hosts(
     mcp_server = load_mcp_server()
     captured: dict[str, Any] = {}
     monkeypatch.setattr(mcp_server.mcp, "run", lambda transport, **kwargs: captured.update(kwargs))
-    mcp_server.main(transport="streamable-http", host="127.0.0.1", bearer_token=bearer_token)
+    if bearer_token is not None:  # main reads it where the server's status does
+        monkeypatch.setenv("KONFAI_MCP_BEARER_TOKEN", bearer_token)
+    mcp_server.main(transport="streamable-http", host="127.0.0.1")
     app = mcp_server.mcp.http_app(
         transport="streamable-http", stateless_http=True, json_response=True, middleware=captured.get("middleware")
     )

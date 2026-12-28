@@ -96,6 +96,7 @@ def test_a_config_that_leaves_defaults_out_says_what_a_run_adds(tmp_path: Path) 
     said = unstated(config, "EVALUATION", tmp_path / "log", timeout=120)
     assert said.startswith("a run adds ") and "konfai EVALUATION --init" in said
     assert unstated(config, "EVALUATION", tmp_path / "log", timeout=120) == ""  # completed, it is what a run leaves
+    assert unstated(config, "NO_WORKFLOW", tmp_path / "log", timeout=120)  # what stopped it, never a complete config
 
 
 def test_a_runner_that_is_not_there_fails_its_line(tmp_path: Path) -> None:

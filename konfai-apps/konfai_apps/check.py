@@ -135,7 +135,7 @@ def _run(
             return 124, f"timed out after {timeout:.0f} s"
     tail = " | ".join(log.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-3:])[-400:]
     why = killed(code)
-    return code, f"{why}: {tail}" if why else tail
+    return code, f"{why}: {tail}" if why else tail or (f"exit code {code}, nothing said" if code else "")
 
 
 def streaming(log: str) -> tuple[str, str]:
@@ -530,7 +530,10 @@ def unstated(config: Path, workflow: str, log: Path, timeout: float) -> str:
         return {f"{under}{key}" for key in node}.union(*(keys(value, f"{under}{key}.") for key, value in node.items()))
 
     before = _load_tree(config)
-    _run([sys.executable, "-c", _KONFAI, workflow, "--init", "-c", str(config)], log, timeout, cwd=config.parent)
+    command = [sys.executable, "-c", _KONFAI, workflow, "--init", "-c", str(config)]
+    code, tail = _run(command, log, timeout, cwd=config.parent)
+    if code:
+        return tail.split(" | ")[-1]
     added = sorted(keys(_load_tree(config)) - keys(before))
     if not added:
         return ""

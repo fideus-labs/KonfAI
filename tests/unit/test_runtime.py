@@ -932,6 +932,17 @@ class _Board:
     def add_video(self, name: str, video, it: int) -> None:
         self.video = video
 
+    def add_scalars(self, name: str, values: dict, it: int) -> None:
+        self.scalars = getattr(self, "scalars", {}) | {it: values}
+
+
+def test_a_signal_log_draws_each_sample_of_the_batch() -> None:
+    import numpy as np
+
+    board = _Board()
+    rt_logg.DataLog.SIGNAL(board, "ECG", np.ones((2, 3, 1, 8)), 5)
+    assert sorted(board.scalars) == [10, 11]
+
 
 def _normalized(array):
     return (array - array.min()) / (array.max() - array.min())

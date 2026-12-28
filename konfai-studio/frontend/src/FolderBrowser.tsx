@@ -132,7 +132,7 @@ export default function FolderBrowser({
                 <span className="fdot" /> {f}
               </button>
             ))}
-          {resolved && unlisted > 0 && <div className="modal-empty">{unlisted} more, not listed: type the path</div>}
+          {resolved && unlisted > 0 && <div className="modal-empty">{unlisted} more, not listed{onPickFile ? "" : ": type the path"}</div>}
           {dirs.length === 0 && (!onPickFile || files.length === 0) && (
             <div className="modal-empty">nothing here</div>
           )}

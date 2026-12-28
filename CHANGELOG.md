@@ -985,6 +985,11 @@ ignored
 - **studio**: a local model server is no longer asked for a Claude model when no model is named: the message says to name
   one.
 - **studio**: on a phone Compare puts its two views one above the other, and an enlarged curve shows its grid.
+- **apps**: a line of `requirements.txt` whose marker does not hold on this machine (`; python_version < "3.10"`) is
+  skipped, as pip skips it.
+- **apps**: `fine_tune` copies its bundle once when `output` lies inside `tmp_dir`, and a training config kept in a folder
+  of the app finds the files beside it.
+- **apps**: submissions that arrive together no longer pass `konfai-apps-server`'s limit of active jobs.
 
 ### ⚡ Performance
 

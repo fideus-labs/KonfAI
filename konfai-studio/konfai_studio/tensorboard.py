@@ -49,7 +49,8 @@ def _tb_image_dir(session: str, base: str) -> Path | None:
 
 
 @lru_cache(maxsize=8)
-def _event_accumulator(tb_dir: Path) -> Any:
+def _event_accumulator(tb_dir: Path, first: str) -> Any:
+    """One accumulator per run: ``first``, its oldest event file, tells a run from the one that had its folder before."""
     from tensorboard.backend.event_processing.event_accumulator import IMAGES, EventAccumulator
 
     return EventAccumulator(str(tb_dir), size_guidance={IMAGES: _TB_IMAGE_HISTORY})
@@ -58,7 +59,7 @@ def _event_accumulator(tb_dir: Path) -> Any:
 def _tb_accumulator(tb_dir: Path) -> Any | None:
     """The accumulator of a run, kept between calls: ``Reload`` reads only what was written since the last."""
     try:
-        acc = _event_accumulator(tb_dir)
+        acc = _event_accumulator(tb_dir, min((file.name for file in tb_dir.iterdir()), default=""))
         acc.Reload()
         return acc
     except Exception:

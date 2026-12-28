@@ -3782,7 +3782,9 @@ def main(
             "stateless_http and json_response only apply to the 'streamable-http' transport "
             "(stdio is inherently per-process and the deprecated SSE transport requires sessions)."
         )
-    auth_provider = _configure_transport_auth(transport, bearer_token=bearer_token)
+    auth_provider = _configure_transport_auth(
+        transport, bearer_token=bearer_token or os.environ.get("KONFAI_MCP_BEARER_TOKEN")
+    )
     transport_kwargs: dict[str, Any] = {}
     if transport == "stdio":
         if log_level is not None:

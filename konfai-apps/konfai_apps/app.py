@@ -1055,6 +1055,8 @@ class AppSession:
 def _copy_workspace(destination: Path, keep: Callable[[Path], bool]) -> None:
     """Copy the working directory's files ``keep`` accepts to the same places under ``destination``."""
     for file in Path(".").rglob("*"):
+        if destination in file.absolute().parents:  # what is copied, when the copy is made inside
+            continue
         if file.is_file() and "__pycache__" not in file.parts and keep(file):
             target = destination / file
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -2135,7 +2137,8 @@ class KonfAIApp:
                 sanitized_ckpt = work_dir / f"{stem}_init.safetensors"
                 save_weights(safe_torch_load(checkpoint_src, "cpu"), sanitized_ckpt)
 
-                model_config = work_dir / f"{config_path.stem}_{stem}{config_path.suffix}"
+                model_config = work_dir / config_path.with_name(f"{config_path.stem}_{stem}{config_path.suffix}")
+                model_config.parent.mkdir(parents=True, exist_ok=True)
                 data = _load_yaml(config_path)
                 data["Trainer"]["train_name"] = train_name
                 _dump_yaml(data, model_config)

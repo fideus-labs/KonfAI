@@ -94,7 +94,8 @@ def metric_run_name(metrics_path: Path, workspace: Path) -> str:
 def metric_files(layout: WorkspaceLayout, split: str = "*") -> list[Path]:
     """A session's metric files of a split, or of every split, newest first: its evaluations and those of its app
     evaluate and pipeline trials, which the leaderboard ranks beside them."""
-    roots = [layout.evaluations_dir(), *(layout.workspace_dir() / subdir for subdir in APP_TRIAL_SUBDIRS)]
+    folders = ("Evaluation", *APP_TRIAL_SUBDIRS)  # Evaluation: the folder impact-reg-konfai eval is given
+    roots = [layout.evaluations_dir(), *(layout.workspace_dir() / folder for folder in folders)]
     found = dict.fromkeys(path for root in roots if root.exists() for path in root.rglob(f"Metric_{split}.json"))
     return sorted(found, key=lambda path: path.stat().st_mtime, reverse=True)
 

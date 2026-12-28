@@ -157,7 +157,8 @@ class DataLog(Enum):
             return tb.add_video(name, _log_video_format(layer), it)
         elif self == DataLog.AUDIO:
             return tb.add_audio(name, _log_image_format(layer), it)
-        raise ValueError(f"Unsupported DataLog type: {self}")
+        else:
+            raise ValueError(f"Unsupported DataLog type: {self}")
 
 
 def draw_data_log(

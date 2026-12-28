@@ -631,11 +631,12 @@ def test_an_hf_app_whose_next_commit_does_not_load_stays_at_its_own(monkeypatch:
     monkeypatch.setattr(app_repository_module, "time", SimpleNamespace(time=lambda: now[0]))
     repo = app_repository_module.LocalAppRepositoryFromHF("org/demo", "MR", True)
     first, hub.COMMIT, now[0] = hub.COMMIT, "4567cdef" * 5, 61.0
-    (hub.root / "org/demo/MR/app.json").write_text("{", encoding="utf-8")
+    (hub.root / "org/demo/MR/app.json").write_text('{"requirements_no_deps": ["next"]}', encoding="utf-8")
 
-    with pytest.raises(AppMetadataError, match="does not load"):
+    with pytest.raises(AppMetadataError, match="Missing keys"):
         repo.download_config_file()
 
+    assert "requirements_no_deps" not in repo._manifest
     assert repo.get_revision() == first
 
 
@@ -1481,6 +1482,20 @@ def test_install_requirements_runs_by_default(tmp_path: Path, monkeypatch: pytes
     assert len(captured) == 1
     assert captured[0][:5] == [sys.executable, "-m", "pip", "install", "-c"]
     assert captured[0][6:] == ["konfai-nonexistent-xyz==1.2.3"]
+
+
+def test_a_requirement_of_another_python_is_neither_refused_nor_installed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app_root = tmp_path / "repo" / "demo_app"
+    _write_app_with_requirements(
+        app_root, "konfai>=99; python_version < '3.0'\nkonfai-nonexistent-xyz; python_version < '3.0'\n"
+    )
+    repo = app_repository_module.LocalAppRepositoryFromDirectory(app_root.parent, app_root.name)
+    monkeypatch.delenv("KONFAI_APPS_INSTALL_REQUIREMENTS", raising=False)
+    captured = _capture_pip(monkeypatch)
+    repo._install_requirements(repo._get_filenames())
+    assert captured == []
 
 
 def test_install_requirements_go_through_uv_in_an_environment_without_pip(

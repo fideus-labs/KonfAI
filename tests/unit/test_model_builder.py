@@ -522,6 +522,8 @@ Trainer:
         [
             (("network: Generator,", "network: Generatr,"), "Unknown network 'Generatr'"),
             (("network: Generator,", "network: Generator, type: Conv,"), "is defined by it: remove"),
+            # Nested, neither its optimizer nor its losses were reached: it did not train.
+            (("network: Generator,", "modules: [{name: Held, network: Generator}],"), "Unknown network 'Generator'"),
             (("  Generator:\n", "  a.b:\n"), "Invalid network name 'a.b'"),
             (("  Generator:\n", "  Generator:\n    optimizer: {}\n"), "must be a mapping of 'modules'"),
             (("  Generator:\n", "  YamlNetwork:\n"), "'YamlNetwork' has the name of the model"),

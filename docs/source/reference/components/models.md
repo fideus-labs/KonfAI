@@ -177,8 +177,8 @@ modules:
   - {name: Discriminator_pB, network: Discriminator, in_branch: [pB], out_branch: [-1], requires_grad: false, training: true}
 ```
 
-Each network has its own optimizer, schedulers, criteria and patch, in a block of its name. A criterion names its
-output by its path in the whole model:
+Each network has its own optimizer, schedulers, criteria and patch, in a block of its name; only the model's own
+`modules` hold one, never a nested `modules`. A criterion names its output by its path in the whole model:
 
 ```yaml
 Model:

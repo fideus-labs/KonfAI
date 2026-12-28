@@ -158,6 +158,8 @@ def _check_client_overrides(app_id: str, fields: dict, overrides: list[str], tra
     config_name = fields.get("prediction_file") or fields.get("config_file") or "Prediction.yml"
     try:
         info, config = _shipped_config(app_id, None, config_name)
+        if fields.get("uncertainty") and config_name == "Prediction.yml":  # the config install_inference then takes
+            config = _shipped_config(app_id, None, "Prediction_uncertainty.yml")[1] or config
         if config is None:
             raise AppRepositoryError(f"App '{app_id}' has no {config_name} for 'config_overrides' to set.")
         check_client_overrides(config, overrides, info._manifest, training)
@@ -853,9 +855,6 @@ def submit_job():
     def deco(fn: Callable[..., Awaitable[list[str]]]):
         @wraps(fn)
         async def wrapper(*args, **kwargs):
-            if active_job_count() >= MAX_ACTIVE_JOBS:
-                raise HTTPException(429, "Server busy: too many active jobs")
-
             app_name = kwargs.get("app_name")
             _require_configured_app(str(app_name))
 
@@ -869,6 +868,9 @@ def submit_job():
             if overrides := options.get("config_overrides"):
                 training = fn.__name__ == "fine_tune"
                 await asyncio.to_thread(_check_client_overrides, str(app_name), kwargs, overrides, training)
+            # Nothing is awaited from here to the job's record: two submissions cannot take the same place.
+            if active_job_count() >= MAX_ACTIVE_JOBS:
+                raise HTTPException(429, "Server busy: too many active jobs")
 
             job_id = uuid.uuid4().hex[:12]
             run_dir = Path(tempfile.mkdtemp(prefix=f"konfai_job_{job_id}_")).resolve()

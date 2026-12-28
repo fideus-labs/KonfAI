@@ -144,6 +144,7 @@ def test_a_yaml_models_name_and_dimension_are_read_from_its_block() -> None:
     python_model = {"classpath": "Model:Net", "Net": {"dim": 3}}
     assert server_support.model_block(python_model) == ("Net", {"dim": 3})
     assert server_support.model_block({"classpath": "default|UNet.yml"}) == ("UNet", {})
+    assert server_support.model_block({"classpath": "default|Missing.yml"}) == ("Missing", {})
 
 
 def test_the_konfai_mcp_command_runs_the_package_main() -> None:

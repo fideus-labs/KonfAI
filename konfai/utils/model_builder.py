@@ -297,7 +297,9 @@ def _build_single_module(
             raise ConfigError(f"A module that holds a 'network' is defined by it: remove {defined}.")
         held = spec["network"]
         if not isinstance(held, str) or held not in networks:
-            raise ConfigError(f"Unknown network '{held}'.", f"Networks declared at the top level: {sorted(networks)}.")
+            raise ConfigError(
+                f"Unknown network '{held}'.", f"Networks the model's own 'modules' may name here: {sorted(networks)}."
+            )
         return networks[held]
 
     nested_specs = spec.get("modules")
@@ -307,7 +309,8 @@ def _build_single_module(
         if not isinstance(nested_specs, list) or not nested_specs:
             raise ConfigError("A nested 'modules' field must be a non-empty list.")
         graph = YamlModuleGraph()
-        _populate_graph(graph, nested_specs, parameters, networks)
+        # No network here: only the root's own reach their optimizer and their losses.
+        _populate_graph(graph, nested_specs, parameters, {})
         return graph
 
     type_name = spec.get("type")

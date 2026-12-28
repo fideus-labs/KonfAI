@@ -268,6 +268,7 @@ def test_elastix_is_not_held_to_the_rank_s_budget(tmp_path: Path, monkeypatch: p
 
     with host_memory_limit(256 << 20, sitk.ProcessObject.GetGlobalDefaultNumberOfThreads()):
         held = resource.getrlimit(resource.RLIMIT_DATA)
+        assert held[0] != resource.RLIM_INFINITY
         with pytest.raises(RuntimeError, match="elastix failed"):
             engine.register(fixed, sitk.Image(fixed), -1)
         assert resource.getrlimit(resource.RLIMIT_DATA) == held

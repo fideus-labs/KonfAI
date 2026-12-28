@@ -217,6 +217,32 @@ def test_submit_job_cleans_workspace_when_setup_fails(
     assert run_dir.exists() is False
 
 
+def test_a_submission_checked_while_the_last_place_goes_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(app_server, "_APPS", ["demo"])
+    active: list[str] = []
+    monkeypatch.setattr(app_server, "MAX_ACTIVE_JOBS", 1)
+    monkeypatch.setattr(app_server, "active_job_count", lambda: len(active))
+    monkeypatch.setattr(app_server, "_check_client_overrides", lambda *_: active.append("another client's"))
+
+    @app_server.submit_job()
+    async def infer(*args, **kwargs):
+        pytest.fail("the job was taken")
+
+    with pytest.raises(HTTPException, match="too many active jobs"):
+        asyncio.run(infer(app_name="demo", options='{"config_overrides": ["lr=1"]}'))
+
+
+@pytest.mark.parametrize(("uncertainty", "read"), [(False, "Prediction.yml"), (True, "Prediction_uncertainty.yml")])
+def test_overrides_are_checked_against_the_config_the_job_runs(
+    monkeypatch: pytest.MonkeyPatch, uncertainty: bool, read: str
+) -> None:
+    checked: list[str] = []
+    monkeypatch.setattr(app_server, "_shipped_config", lambda app, remote, name: (SimpleNamespace(_manifest={}), name))
+    monkeypatch.setattr(app_server, "check_client_overrides", lambda config, *_: checked.append(config))
+    app_server._check_client_overrides("demo", {"uncertainty": uncertainty}, ["lr=1"], False)
+    assert checked == [read]
+
+
 def test_submit_job_rejects_app_not_in_allowlist(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

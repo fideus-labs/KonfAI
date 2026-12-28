@@ -1485,3 +1485,13 @@ def test_an_unreachable_server_is_named_in_one_sentence_after_its_error(monkeypa
     monkeypatch.setattr(app_module, "check_server", lambda server: (False, "Connection refused"))
     with pytest.raises(app_module.KonfAIAppClientError, match=r"Connection refused\. Unable to connect"):
         app_module.KonfAIAppClient("demo", None)
+
+
+def test_a_workspace_copied_inside_itself_is_copied_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(tmp_path)
+    for folder in ("configs", "tuned"):  # tuned: what an earlier run left there
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / f"{folder}.yml").touch()
+    app_module._copy_workspace(tmp_path.resolve() / "tuned", lambda file: True)
+    copied = sorted(path.relative_to(tmp_path / "tuned").as_posix() for path in (tmp_path / "tuned").rglob("*.yml"))
+    assert copied == ["configs/configs.yml", "tuned.yml"]

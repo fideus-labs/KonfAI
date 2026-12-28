@@ -391,7 +391,7 @@ function Studio({ remote }: { remote: boolean }) {
       .catch(() => setStatus("offline"));
     refreshSessions((list) => {
       // land on the most recent experiment (its Live), not an empty draft; one being written stays
-      if (list.length && !document.querySelector("textarea")?.value) setActive(list[0]);
+      if (list.length && !document.querySelector<HTMLTextAreaElement>(".chat-stack > :last-child textarea")?.value) setActive(list[0]);
     });
     getJson("/api/datasets")
       .then((d) => setRecent(d.datasets ?? []))

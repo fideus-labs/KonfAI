@@ -106,7 +106,7 @@ def remote_stack(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.delenv("KONFAI_API_TOKEN", raising=False)
     monkeypatch.setattr(app_server, "_APPS", ["demo"])
     shipped = types.SimpleNamespace(_manifest={})
-    monkeypatch.setattr(app_server, "_shipped_config", lambda app, remote, name: (shipped, _SHIPPED[name]))
+    monkeypatch.setattr(app_server, "_shipped_config", lambda app, remote, name: (shipped, _SHIPPED.get(name)))
 
     recorded: dict[str, list] = {"cmds": [], "jobs": [], "posts": []}
 

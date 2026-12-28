@@ -353,6 +353,11 @@ def test_leaderboard_ranks_app_evaluation_trials(tmp_path: Path) -> None:
     (pipeline_dir / "Metric_TRAIN.json").write_text(
         json.dumps({"aggregates": {"Dice": {"mean": 0.75}}}), encoding="utf-8"
     )
+    registration = workspace / "Evaluation" / "P000" / "Evaluation" / "CT" / "ImpactReg"  # impact-reg-konfai eval's
+    registration.mkdir(parents=True)
+    (registration / "Metric_TRAIN.json").write_text(
+        json.dumps({"aggregates": {"Dice": {"mean": 0.60}}}), encoding="utf-8"
+    )
 
     payload = service.leaderboard_payload(metric="Dice")
 
@@ -368,6 +373,7 @@ def test_leaderboard_ranks_app_evaluation_trials(tmp_path: Path) -> None:
         "eval_app__iterations_100-aaaa1111",
         "eval_app__iterations_300-bbbb2222",
         "pipe_app__spacing_2-cccc3333",
+        "ImpactReg",
     }
     # A specific trial is addressable by its label (not just the newest inner dir on mtime): the
     # leaderboard's labels must round-trip through get_run_metrics.

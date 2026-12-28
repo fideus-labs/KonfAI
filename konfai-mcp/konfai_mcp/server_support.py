@@ -755,14 +755,13 @@ def model_block(model: Any) -> tuple[str | None, dict[str, Any]]:
     classpath = model.get("classpath") if isinstance(model, dict) else None
     if not isinstance(classpath, str):
         return None, {}
-    if _yaml_model_path(classpath, None) is None:
+    yaml_path = _yaml_model_path(classpath, None)
+    if yaml_path is None:
         # Never ModelLoader.block_name() here: it imports the class, which may be the session's code.
         name = classpath.split(":")[-1].split(".")[-1]
         arguments = model.get(name)
     else:
-        from konfai.network.network import ModelLoader
-
-        name = ModelLoader(classpath).block_name()
+        name = yaml_path.stem
         block = model.get(name)
         arguments = block.get("parameters") if isinstance(block, dict) else None
     return name, arguments if isinstance(arguments, dict) else {}
