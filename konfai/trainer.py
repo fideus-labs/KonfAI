@@ -27,7 +27,6 @@ import shutil
 import signal
 import tempfile
 import threading
-import traceback
 import warnings
 from collections.abc import Callable
 from contextlib import suppress
@@ -1515,7 +1514,6 @@ class Trainer(vram.VramAutoPatchMixin, DistributedObject):
                 # The step that just OOMed measured its transient. Drop its gradients before reading free
                 # VRAM. The OOM fires on a batch's forward, before any optimizer.step(); a mid-step
                 # OOM leaves a one-batch partial update in place, which the restart continues from.
-                traceback.clear_frames(out_of_memory.__traceback__)  # they hold the failed step's tensors
                 measured = vram.transient_at_oom(device)
                 self.model.zero_grad(set_to_none=True)
                 candidate = self._shrunken_patch(measured, vram.usable_after_oom(device))

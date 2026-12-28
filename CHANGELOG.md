@@ -472,8 +472,6 @@ default of each expected more channels than it is given, and stopped at the firs
 - **transform**: a case written region by region stays in the memory budget: its regions took all of it, beside the
 chunks kept in memory
 - **api**: `dataset_options` takes a `Path` or a NumPy number
-- **vram**: after a forward the card could not hold, the next window is sized from what the card holds once that forward
-is freed
 - **train**: a score that is NaN, as a Dice over background alone, is no score: as the first one, it stayed the best, so
 `save_checkpoint_mode: BEST` deleted every later checkpoint and early stopping ended the run
 - **predictor**: a prediction keeps the weights it began with. Run with `resume_latest.pt` beside its training, it read
