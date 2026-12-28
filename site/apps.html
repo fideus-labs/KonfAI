@@ -38,7 +38,7 @@
 <section class="shelf" aria-label="The published apps">
   <div class="seek">
     <p class="find"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="find" type="search" placeholder="Search an organ, a scan, a method" aria-label="Search the apps" autocomplete="off"></p>
-    <p class="chips have" role="group" aria-label="Show"><button type="button" aria-pressed="true" data-task="">All</button><button type="button" aria-pressed="false" data-task="segmentation">Segmentation</button><button type="button" aria-pressed="false" data-task="registration">Registration</button><button type="button" aria-pressed="false" data-task="synthesis">Synthesis</button><button type="button" aria-pressed="false" data-task="favorites" hidden>★ Favorites</button></p>
+    <p class="chips have" role="group" aria-label="Show"><button type="button" aria-pressed="true" data-task="">All</button><button type="button" aria-pressed="false" data-task="segmentation">Segmentation</button><button type="button" aria-pressed="false" data-task="registration">Registration</button><button type="button" aria-pressed="false" data-task="synthesis">Synthesis</button><button type="button" aria-pressed="false" data-task="clicks">By clicks</button><button type="button" aria-pressed="false" data-task="favorites" hidden>★ Favorites</button></p>
   </div>
   <p role="status"></p>
   <div class="apps">
@@ -71,7 +71,7 @@
 </header>
 <p class="wait" role="status"></p>
 <div class="desk" hidden>
-  <p class="needs" hidden>It runs in this page with Chrome or Edge 137 or later, on a computer. Elsewhere:</p>
+  <p class="needs" hidden>It runs in this page with a recent Chrome, Edge or Firefox, on a computer. Elsewhere:</p>
   <p class="weighs" role="status" hidden></p>
   <div class="as what" role="group" aria-label="What to score"><button type="button" data-alone="false">Run it, then score</button><button type="button" data-alone="true">Score a result I have</button></div>
   <div class="tools">
@@ -80,7 +80,7 @@
     <konfai-fine-tuning></konfai-fine-tuning>
   </div>
   <konfai-workflow data-title="Your own network"></konfai-workflow>
-  <konfai-app class="trained" data-title="Your own network" hidden></konfai-app>
+  <konfai-app class="trained" data-title="Your trained network" hidden></konfai-app>
   <figure class="face"></figure>
   <details class="cmd">
     <summary>Run it elsewhere</summary>

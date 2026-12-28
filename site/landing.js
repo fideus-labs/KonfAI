@@ -40,7 +40,7 @@ if (input && box) {
   document.addEventListener("click", function (ev) { if (!box.contains(ev.target) && ev.target !== input) open(false); });
   input.addEventListener("focus", function () { // the apps, as Hugging Face lists them, after the pages
     hub().then(function (models) { return Promise.all(models.filter(ours).map(appsOf)); }).then(function (lists) {
-      INDEX.splice(INDEX.findIndex(function (e) { return e.k !== "page"; }), 0, ...lists.flat().map(function (app) { return { k: "app", t: app.title + (plain(app.pick) === plain(app.title) ? "" : " · " + app.pick), d: about(app), u: address(app, "inference") }; }));
+      INDEX.splice(INDEX.findIndex(function (e) { return e.k !== "page"; }), 0, ...lists.flat().map(function (app) { return { k: "app", t: called(app), d: about(app), u: address(app, "inference") }; }));
       if (input.value) render(input.value);
     }).catch(function () {});
   }, { once: true });
@@ -504,6 +504,7 @@ var star = function (card) { // a button that keeps a method among the favorites
   document.addEventListener("favorites", say); b.say = say; if (card().length) say();
   return b;
 };
+var called = function (app) { return app.title + (plain(app.pick) === plain(app.title) ? "" : " · " + app.pick); }; // its method, then the model
 var about = function (app) { return app.line + (app.reads.length ? " Reads " + app.reads.join(", ").replace(/, (\w+)$/, " or $1") + "." : ""); };
 var GATHERED = /^fideus-labs\/fidopt-/; // FidOpt's repositories gather the methods it compares: there an app is named by its app.json. Elsewhere a repository is one method, and its apps are that method's models
 var asks = function (said) { return said.protocols.map(function (one) { return one !== "click" ? one : said.corrections === false ? "positive" : "positive negative"; }).join(" "); }; // the marks a prompted app reads
@@ -524,7 +525,8 @@ var appsOf = function (model) { // the apps of a repository, each from its app.j
       var app = { ref: model.id + ":" + name, name: name, title: method, pick: pick.replace(/[_-]/g, " "), blurb: !gathered && String(card.short_description || "").slice(0, 130), said: said, trains: model.files.includes(name + "/Config.yml"), tunes: model.files.includes(name + "/model.train.onnx"), browser: OURS.test(model.id) && (!!said.edge || model.files.includes(name + "/manifest.json")), task: /^(segmentation|synthesis|registration)$/.test(said.task) ? said.task : "app", line: sentence(said.short_description), reads: pair ? [] : reads,
         presets: presets,
         preview: own("preview"), input: own("preview_input"), offers: ["evaluation"].concat(pair && presets.length < 2 ? [] : "uncertainty").filter(function (part) { return pair && part === "evaluation" && String(said.dimensions) !== "2" || model.files.some(function (f) { return f.toLowerCase().startsWith((name + "/" + part).toLowerCase()) && /\.yml$/.test(f); }); }), names: pair ? ["After", "Before"] : [first(said.outputs), first(said.inputs)] };
-      app.words = " " + plain([app.ref, app.title, app.task, pair ? "align two scans" : "", app.line, reads.join(" ")].concat(Object.keys(said.presets || {}), Object.values(said.terminology || {}).map(function (t) { return t.name; })).join(" "));
+      app.about = " " + plain([app.ref, app.title, app.task, pair ? "align two scans" : "", said.protocols ? "click box prompt interactive" : "", /nucle|\bcell|H&E|fluoresc/i.test(app.line) ? "microscopy histology cells" : "", app.line, app.blurb, reads.join(" ")].join(" "));
+      app.words = app.about + " " + plain([].concat(Object.keys(said.presets || {}), Object.values(said.terminology || {}).map(function (t) { return t.name; })).join(" "));
       return app;
     }).catch(function () {}); // an app.json that does not load leaves its app out
   })).then(function (apps) { return apps.filter(Boolean).sort(function (a, b) { return !!b.preview - !!a.preview || structures(b) - structures(a) || (a.name < b.name ? -1 : 1); }); }); // the app with a picture that finds the most structures speaks for its repository
@@ -557,7 +559,8 @@ var cards = function (whose) { // the methods, each with its apps: one method ma
 // ---- the gallery: a card per method, a dozen at first; a search or a task leaves those that match ----
 if (shelf) (function () {
   var racks = shelf.querySelectorAll(".apps"), have = shelf.querySelector(".have"), find = document.getElementById("find"), more = shelf.querySelector(".more"), said = shelf.querySelector("[role=status]"), tiles = [], task = "", words = [], whole = false;
-  var fits = function (app) { return (!task || (task === "favorites" ? app.starred : app.task === task)) && words.every(function (w) { return app.words.includes(w.length < 4 ? " " + w : w); }); }; // a short word starts one: "CT" is not in "structures"
+  var fits = function (app) { return (!task || (task === "favorites" ? app.starred : task === "clicks" ? app.said.protocols : app.task === task)) && words.every(function (w) { return app.words.includes(w.length < 4 ? " " + w : w); }); }; // a short word starts one: "CT" is not in "structures"
+  var tells = function (tile) { return tile.card.some(function (app) { return words.every(function (w) { return app.about.includes(w.length < 4 ? " " + w : w); }); }); };
   var tile = function (card) {
     var box = el("article", "app k-card " + HUES[card[0].task]), name = el("a", "", card[0].title), h = el("h3");
     h.append(name); box.append(draw(card[0]), h, el("p", "", card[0].blurb || card[0].line), star(function () { return card; })); box.card = card;
@@ -574,7 +577,7 @@ if (shelf) (function () {
     }).length;
     shelf.classList.toggle("few", few); more.hidden = !few; more.querySelector("b").textContent = left;
     racks[1].parentNode.hidden = !racks[1].querySelector(".app:not(.off)");
-    said.textContent = left || !tiles.length ? "" : "No app matches. Try an organ, a scan or a method.";
+    said.textContent = !tiles.length || !task && !words.length ? "" : left ? left + (left > 1 ? " apps" : " app") : "No app matches. Try an organ, a scan or a method.";
   };
   var fill = function (rack, whose) { return cards(whose).then(function (found) { // the favorites first
     found = found.sort(function (a, b) { return starred(b) - starred(a); }).map(tile); rack.replaceChildren(...found); tiles = tiles.concat(found); sort(); }); };
@@ -589,7 +592,9 @@ if (shelf) (function () {
     task = chip.dataset.task; sort();
   });
   document.addEventListener("favorites", sort);
-  find.addEventListener("input", function () { words = plain(find.value).split(" ").filter(Boolean); sort(); });
+  find.addEventListener("input", function () { words = plain(find.value).split(" ").map(function (w) { return { tooth: "teeth", foot: "feet" }[w] || (w.length > 3 ? w.replace(/(ies|s)$/, "") : w); }).filter(Boolean); sort();
+    racks.forEach(function (rack) { rack.append(...tiles.filter(function (tile) { return tile.parentNode === rack; }).sort(function (a, b) { return tells(b) - tells(a); })); }); // the apps about it, then those that also find it
+  });
   more.addEventListener("click", function () { whole = true; sort(); });
   fill(racks[0], ours).then(function () { return fill(racks[1], theirs); }).catch(function () {}).then(function () { if (!tiles.length) shelf.classList.add("down"); }); // the Hub does not answer: what came before stays
 })();
@@ -643,15 +648,15 @@ var saveAs = function (page) {
       if (folder) await (await import(EDGE.replace("konfai-elements", "folder"))).saved(folder, files);
       else { var a = el("a"); a.download = of + stem + "." + ext; a.href = URL.createObjectURL(files[a.download]); a.click(); setTimeout(URL.revokeObjectURL, 6e4, a.href); }
     }
-    says.textContent = "";
+    says.textContent = "Saved";
   };
-  says.setAttribute("role", "status"); row.style.alignItems = "center"; row.hidden = true; row.append(el("small", "", "Save as"));
+  says.setAttribute("role", "status"); row.style.alignItems = "center"; row.hidden = true; row.append(el("small"));
   ["mha", "nii.gz"].concat(window.showDirectoryPicker ? "ome.zarr" : []).forEach(function (ext) {
-    var b = el("button", "", "." + ext); b.type = "button"; row.append(b);
+    var b = el("button", "", "." + ext); b.type = "button"; b.title = { mha: "ITK, 3D Slicer", "nii.gz": "NIfTI: ITK-SNAP, FSL, Python", "ome.zarr": "OME-Zarr, a folder read by blocks" }[ext]; row.append(b);
     b.onclick = function () { row.inert = true; write(ext).catch(function (error) { says.textContent = error.name === "AbortError" ? "" : error.message; }).finally(function () { row.inert = false; }); };
   });
   page.saving.after(row); page.saving.textContent = "All files"; row.append(page.saving, says);
-  new MutationObserver(function () { row.hidden = !page.ran; }).observe(page.saving, { attributes: true }); // set with each result
+  new MutationObserver(function () { row.hidden = !page.ran; row.firstChild.textContent = page.pair ? "Save the moved image as" : "Save as"; }).observe(page.saving, { attributes: true }); // set with each result
 };
 
 // ---- an app at work, in a window over the gallery: apps.html?app=owner/repository:app#evaluation. Its images and Run on the left, what they give on the right; apps.html#training is a training of one's own ----
@@ -659,7 +664,7 @@ var desk = document.getElementById("app");
 if (desk) (function () {
   var q = function (s) { return desk.querySelector(s); }, cmd = q(".cmd"), tools = q(".tools"), bare = tools.cloneNode(true), page, tuner, score, jobs = null, workflow = q("konfai-workflow"), trained = q(".trained"), which = q(".which"), uses = q(".uses");
   var CHAIN = { inference: "inference", evaluation: "inference evaluation", uncertainty: "inference uncertainty" }, OWN = { task: "app", title: "Your own network", line: "A configuration, a network in YAML, a folder of scans: it learns in this tab." };
-  var ref = "", preset = null, app = null, card = [], task = "", way = "terminal", from = "weights", loaded = null, blocked = false, alone = false, given = null, after = 0, title = document.title;
+  var NEEDS = q(".needs").textContent, ref = "", preset = null, app = null, card = [], task = "", way = "terminal", from = "weights", loaded = null, blocked = false, alone = false, given = null, after = 0, title = document.title;
   var does = function (app, task) { return task === "inference" || (task === "training" ? app.trains && app.task !== "registration" : app.offers.includes(task)); };
   var kept = function (part) { return part.running || jobs && jobs.has(part); };
   var take = function (next) { // an app's own elements: another app opens beside the one that runs, or whose result waits
@@ -678,14 +683,14 @@ if (desk) (function () {
     runs = ready && !blocked && "Suspending" in WebAssembly; // JSPI, by which the engine waits on the graphics card
     if (task === "training" && way === "slicer") way = "terminal";
     scratch = task === "training" && from === "scratch" && way === "terminal"; lines = own ? null : pair && !flat(app) ? COMMANDS.pair(app) : COMMANDS.app(app);
-    desk.dataset.task = own ? "own" : task; if (desk.dataset.runs !== String(runs)) { desk.dataset.runs = runs; cmd.open = !runs; } cmd.dataset.way = way; desk.dataset.alone = alone && task === "evaluation";  q(".needs").hidden = !ready || runs; q(".what").hidden = pair; // a registration is scored with the transform it just gave
+    desk.dataset.task = own ? "own" : task; if (desk.dataset.runs !== String(runs)) { desk.dataset.runs = runs; cmd.open = !runs; } cmd.dataset.way = way; desk.dataset.alone = alone && task === "evaluation";  q(".needs").hidden = runs || !ready && task !== "training"; if (!blocked) q(".needs").textContent = ready ? NEEDS : "It trains on your computer, from a terminal. The dataset is a folder per case:"; q(".what").hidden = pair; // a registration is scored with the transform it just gave
     if (desk.open) document.title = app.title + (own ? "" : " · " + task) + " · KonfAI Apps";
     uses.querySelectorAll("a").forEach(function (a) { a.hidden = own || !does(app, a.dataset.task); if (a.dataset.task === task) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current"); });
     cmd.querySelectorAll("[data-way]").forEach(function (b) { b.hidden = b.dataset.way === "slicer" ? task === "training" : b.dataset.way === "python" && own; b.setAttribute("aria-pressed", b.dataset.way === way); });
     desk.querySelectorAll("[data-alone]").forEach(function (b) { b.setAttribute("aria-pressed", b.dataset.alone === String(alone)); });
     cmd.querySelectorAll("[data-from]").forEach(function (b) { b.setAttribute("aria-pressed", b.dataset.from === from); });
     var code = q("pre code"), python = way === "python" && !own;
-    code.textContent = own ? "pip install konfai\nkonfai TRAIN --config Config.yml --gpu 0" : python ? lines[task][1] : "pip install " + (scratch ? "konfai huggingface_hub" : lines.pip) + "\n" + lines[scratch ? "scratch" : task][0];
+    code.textContent = own ? "pip install konfai huggingface_hub\nhf download " + EXAMPLE.replace("datasets/", "") + ' --repo-type dataset --include "' + FOLDER + '*" --local-dir .\ncd ' + FOLDER + "\nkonfai TRAIN --config Config.yml --gpu 0" : python ? lines[task][1] : "pip install " + (scratch ? "konfai huggingface_hub" : lines.pip) + "\n" + lines[scratch ? "scratch" : task][0];
     if (!python) code.replaceChildren(...code.textContent.split(/(\s)/).map(function (w) { return w.trim() ? el("span", "", w) : w; })); // a word is never cut: "-o" stays whole
     q("[data-for=slicer] a").href = "https://github.com/vboussot/" + (pair && !flat(app) ? "SlicerImpactReg#-quick-start-in-slicer" : "SlicerKonfAI#-quick-start");
     var now = app, says = q(".weighs"); says.hidden = true;
@@ -702,7 +707,7 @@ if (desk) (function () {
       if (now !== app) return;
       if (!page.running && CHAIN[task]) page.setAttribute("chain", CHAIN[task]);
       else if (page.running) { clearTimeout(after); after = setTimeout(function () { if (desk.open) here(); }, 500); } // a run keeps its steps; the task chosen meanwhile is the next one's
-      [page, tuner, score].forEach(function (part) { part.dataset.title = app.title; });
+      [page, tuner, score].forEach(function (part) { if (!part.running) part.dataset.title = called(app) + (app.preset ? " · " + app.preset.replace(/_/g, " ") : ""); }); // as the runs' list tells them apart
       [page].concat(app.tunes ? tuner : [], app.offers.includes("evaluation") && app.task !== "registration" ? score : []).forEach(function (part) { if (tools.dataset.at !== full() && !part.running) { part.removeAttribute("ref"); part.setAttribute("ref", full()); } }); // set again even when alike: a preset chosen in it goes
       tools.dataset.at = full();
       if (app.said.protocols) page.setAttribute("prompts", asks(app.said)); // clicks, a box or both, on the image
@@ -766,7 +771,11 @@ if (desk) (function () {
     if (history.state && history.state.over) history.back(); else history.replaceState(null, "", location.pathname);
   });
   uses.addEventListener("click", function (e) { var a = e.target.closest("a"); if (a) { e.preventDefault(); history.replaceState(history.state, "", a.getAttribute("href")); show(); } }); // Back leaves the app, not the task
-  which.addEventListener("change", function () { var next = card[which.selectedIndex]; ref = next.ref; history.replaceState(history.state, "", address(next, does(next, task) ? task : "inference")); put(next); });
+  which.addEventListener("change", function () { // another model of the method, on the same images
+    var next = card[which.selectedIndex], held = { inputs: Object.values(page.inputs || {}), references: Object.values(page.evaluation && page.evaluation.references || {}) };
+    ref = next.ref; history.replaceState(history.state, "", address(next, does(next, task) ? task : "inference")); put(next);
+    if (held.inputs.length && loaded) loaded.then(function () { if (app === next && !page.running) page.case = held; }).catch(function () {});
+  });
   cmd.addEventListener("click", function (e) { var b = e.target.closest(".as button"); if (b) { if (b.dataset.from) from = b.dataset.from; else way = b.dataset.way; show(); } });
 
   // a training of one's own: the example's folder on Hugging Face, or the reader's, then the app its App/ makes of the checkpoint, run on the scan held out
