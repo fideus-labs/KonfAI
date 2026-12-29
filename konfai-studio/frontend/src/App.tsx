@@ -1092,7 +1092,7 @@ function Studio({ remote }: { remote: boolean }) {
         <span className="push" />
         {remote ? (
           <>
-            <span className="seg dim">private · volumes stay on the server; the chat and the views go to your model</span>
+            <span className="seg dim">private · volumes reach only this browser; the chat and the views go to your model</span>
             <button className="seg signout" onClick={signOut} title="Sign out of Studio">
               Sign out
             </button>

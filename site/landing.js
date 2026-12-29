@@ -386,7 +386,7 @@ var takes = function (app) { // the files an app needs, one named scan, several 
   var needed = Object.entries(app.said.inputs || {}).filter(function (slot) { return slot[1].required !== false; });
   return needed.length < 2 ? ["scan.nii.gz"] : needed.map(function (slot) { return slot[0].toLowerCase() + (slot[1].volume_type === "FIDUCIALS" ? ".fcsv" : flat(app) ? ".png" : ".nii.gz"); });
 };
-var script = function (head, body) { return head + '\nif __name__ == "__main__":  # its workers import this file\n' + body.replace(/^(?=.)/gm, "    "); };
+var script = function (head, body) { return head + '\nif __name__ == "__main__":  # its workers import this file\n' + "    " + body.replace(/\n(?=.)/g, "\n    "); };
 var COMMANDS = {
   pair: function (app) { // a registration: impact-reg-konfai reads IMPACT-Reg's repository unless told another. Its uncertainty is how two presets disagree
     var pairs = app.presets.slice(0, 2).map(function (p) { return app.name + "#" + p; }), named = pairs[0] || app.name;
