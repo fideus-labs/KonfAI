@@ -36,6 +36,7 @@
 }
 .bar .search input:focus { border-color: var(--k-hue); }
 .bar .search input::placeholder { color: var(--dim); }
+.bar .search input:placeholder-shown { text-overflow: ellipsis; }
 .bar .search svg { position: absolute; left: 10px; top: 10px; width: 14px; height: 14px; stroke: var(--dim); fill: none; stroke-width: 2; pointer-events: none; }
 .bar .results {
   position: absolute; top: 40px; left: 0; right: -60px; max-height: 60vh; overflow: auto; display: none;
