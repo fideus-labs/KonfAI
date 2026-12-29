@@ -106,7 +106,7 @@
 .sec h2 { margin: 0; font: var(--k-display-weight) var(--k-fs-6)/1.1 var(--display); letter-spacing: -0.02em; }
 .sec h2 small { display: block; margin-top: 4px; font: 400 clamp(1rem, 1.8vw, 1.25rem)/1.3 var(--display); letter-spacing: -0.01em; color: var(--muted); }
 .sec .head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
-.sec .head a { color: var(--k-hue-ink); font-size: 14px; }
+.sec .head a { color: var(--k-hue-ink); font-size: 14px; } .sec .head h2 { margin-right: auto; }
 .cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-flow: dense; gap: 14px; }
 @media (max-width: 980px) { .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 620px) { .cards { grid-template-columns: minmax(0, 1fr); } }

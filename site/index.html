@@ -40,13 +40,13 @@
 <section class="hero home">
   <canvas id="volume" aria-hidden="true"></canvas>
   <h1>From reproducible methods <em>to autonomous discovery</em></h1>
-  <p class="lead">Medical-imaging AI: one method, built once, then checked, scored, improved and shipped.</p>
+  <p class="lead">KonfAI is an open-source engine to segment, register and synthesize medical and microscopy images. Each method is a text file anyone can run, compare and improve.</p>
   <div class="ctas"><a class="k-btn fill" href="#start">Start here</a><a class="k-btn ghost" href="apps.html">Try it on an image</a><a class="k-btn ghost" href="#loop">Follow a method</a></div>
   <nav class="tools" aria-label="The applications">
     <a class="k-card tool hue-edge" href="edge.html"><b><img src="assets/konfai-logo.png" alt="KonfAI" width="87" height="26"> Edge</b><p>The apps in your browser tab, with no server.</p><span class="go">Open KonfAI Edge →</span></a>
-    <a class="k-card tool hue-studio" href="studio.html#try" data-studio=""><b><img src="assets/konfai-logo.png" alt="KonfAI" width="87" height="26"> Studio</b><p>Ask in plain words, on your machine.</p><span class="go">Open my Studio →</span></a>
+    <a class="k-card tool hue-studio" href="studio.html#try" data-studio=""><b><img src="assets/konfai-logo.png" alt="KonfAI" width="87" height="26"> Studio</b><p>Ask in plain words. The jobs run on your machine.</p><span class="go">Open my Studio →</span></a>
     <a class="k-card tool hue-scout" href="scout.html#try" data-studio="?app=scout"><b><img src="assets/konfai-logo.png" alt="KonfAI" width="87" height="26"> Scout</b><p>Inspect a result, error by error.</p><span class="go">Open my Scout →</span></a>
-    <a class="k-card tool hue-mcp" href="fidlab.html" data-studio="?app=fidlab"><span class="tag">Soon</span><b><img src="assets/fidlab-logo.svg" alt="FidLab" width="91" height="30"></b><p>An agent improves your method, round by round.</p><span class="go">What it will do →</span></a>
+    <a class="k-card tool hue-mcp" href="fidlab.html" data-studio="?app=fidlab"><span class="tag">Soon</span><b><img src="assets/fidlab-logo.svg" alt="FidLab" width="91" height="30"></b><p>An agent will improve your method, round by round.</p><span class="go">What it will do →</span></a>
     <a class="k-card tool hue-mcp" href="https://fidopt.io/"><b><img src="assets/fidopt-logo.svg" alt="FidOpt" width="80" height="30"></b><p>Compare methods on public data.</p><span class="go">Open FidOpt ↗</span></a>
   </nav>
 </section>
@@ -56,18 +56,19 @@
   <ol class="cards four">
     <li class="k-card k-reveal hue-scout"><span class="k-kicker">The problem</span><h3>Every team has its own method</h3><p>Settings live in code, scattered across scripts, so a published score is hard to check and harder to build on. At MIDL, 22 % of the papers accepted from 2018 to 2022 had a repository judged repeatable (<a href="https://proceedings.mlr.press/v227/simko24a.html">Simkó et al., 2024</a>).</p></li>
     <li class="k-card k-reveal hue-engine"><span class="k-kicker">1 · Reproducible</span><h3>Declare everything in a text file</h3><p>The whole method is a file anyone can read, run again and change by one line. Work adds up instead of starting over.</p></li>
-    <li class="k-card k-reveal hue-mcp"><span class="k-kicker">2 · Compared fairly</span><h3>See what a method really does</h3><p>Same cases, same scoring, for every method. A gain is the method's own, not a seed's or a setup's, so the field knows what works.</p></li>
-    <li class="k-card k-reveal hue-edge"><span class="k-kicker">3 · Autonomous</span><h3>Now an agent can act, and be trusted</h3><p>A language model is stochastic by nature. On a deterministic substrate, in a harness it cannot game, its work can be checked, so the search for a better method can be handed over.</p></li>
+    <li class="k-card k-reveal hue-mcp"><span class="k-kicker">2 · Compared fairly</span><h3>See what a method really does</h3><p>Same cases, same scoring, for every method. A gain comes from the method, not from luck or from a setting, so the field knows what works.</p></li>
+    <li class="k-card k-reveal hue-edge"><span class="k-kicker">3 · Autonomous</span><h3>Then an agent can search, and be checked</h3><p>An AI agent makes mistakes. Here its runs can be repeated, and FidOpt scores them by rules it cannot change. Today an assistant runs each step with you. <a href="fidlab.html">FidLab</a>, the agent that searches on its own, comes next.</p></li>
   </ol>
   <p class="idea k-reveal">What is easy to verify can be automated. A method that runs again and is scored fairly is one an agent can improve.</p>
 </section>
 
 <section class="sec wrap" id="start" aria-labelledby="start-t">
-  <div class="head k-reveal"><h2 id="start-t">Where to start<small>Three ways in. None of them needs the rest of this page.</small></h2><a href="https://konfai.readthedocs.io/en/latest/">All the documentation ↗</a></div>
-  <div class="cards">
-    <a class="k-card k-reveal hue-apps" href="apps.html"><span class="k-kicker">I have scans and want a result</span><h3>Run a published app</h3><p>Segmentation, synthesis or registration in one command. No training.</p><span class="go">See the apps →</span></a>
-    <a class="k-card k-reveal hue-engine" href="https://konfai.readthedocs.io/en/latest/quickstart.html"><span class="k-kicker">I want to train my own model</span><h3>Get started with KonfAI</h3><p>Install it and run the first example from start to finish.</p><span class="go">Get started ↗</span></a>
-    <a class="k-card k-reveal hue-studio" href="studio.html"><span class="k-kicker">I would rather ask in plain words</span><h3>Open KonfAI Studio</h3><p>An assistant does it with you, on your machine.</p><span class="go">Get Studio →</span></a>
+  <div class="head k-reveal"><h2 id="start-t">Where to start<small>Four ways in. None of them needs the rest of this page.</small></h2><a href="https://konfai.readthedocs.io/en/latest/usage/adopting-konfai.html#what-konfai-adds-and-what-it-does-not">Next to nnU-Net and MONAI ↗</a><a href="https://konfai.readthedocs.io/en/latest/">All the documentation ↗</a></div>
+  <div class="cards four">
+    <a class="k-card k-reveal hue-apps" href="apps.html"><span class="k-kicker">I have images and want a result</span><h3>Run a published app</h3><p>Drop a scan or a DICOM folder in your browser: nothing to install, and it stays on your computer. Or one command.</p><span class="go">See the apps →</span></a>
+    <a class="k-card k-reveal hue-engine" href="https://konfai.readthedocs.io/en/latest/quickstart.html"><span class="k-kicker">I want to train my own model</span><h3>Get started with KonfAI</h3><p>Your own PyTorch or MONAI model, or one from the catalogue. Start with an example that runs in seconds.</p><span class="go">Get started ↗</span></a>
+    <a class="k-card k-reveal hue-studio" href="studio.html"><span class="k-kicker">I would rather just ask</span><h3>Open KonfAI Studio</h3><p>An assistant does it with you. The jobs run on your machine, with the language model you choose, local or cloud.</p><span class="go">Get Studio →</span></a>
+    <a class="k-card k-reveal hue-mcp" href="https://konfai.readthedocs.io/en/latest/usage/packaging-apps.html"><span class="k-kicker">I have a method to share</span><h3>Make it an app</h3><p>Your network and its weights, in a folder that others run on their images, with your paper beside it.</p><span class="go">Package it ↗</span></a>
   </div>
 </section>
 
@@ -123,7 +124,7 @@
     <div class="show k-reveal">
       <figure class="viz board">
         <figcaption><a href="https://fidopt.io/dataset/IXI_TransMorph/"><b>IXI</b></a> · 102 brain MRs, each registered to the same atlas · the first five of 12 methods by overlap, then the smoothest</figcaption>
-        <div><table><thead><tr><th scope="col">Method</th><th scope="col">Overlap<small>Dice ↑</small></th><th scope="col">Contours<small>HD95 px ↓</small></th><th scope="col">Smoothness<small>SD log J ↓</small></th></tr></thead><tbody><tr><th scope="row"><small>1</small>Greedy</th><td class="top">0.763</td><td class="top">2.96</td><td>0.068</td></tr><tr><th scope="row"><small>2</small>ANTs SyN</th><td>0.758</td><td>3.20</td><td>0.074</td></tr><tr><th scope="row"><small>3</small>MultiGradICON</th><td>0.755</td><td>3.21</td><td>0.067</td></tr><tr><th scope="row"><small>4</small>FireANTs greedy</th><td>0.749</td><td>3.18</td><td>0.067</td></tr><tr><th scope="row"><small>5</small>UniGradICON</th><td>0.747</td><td>3.35</td><td>0.073</td></tr><tr><th scope="row"><small>10</small>Warpfield</th><td>0.683</td><td>3.68</td><td class="top">0.025</td></tr><tr class="none"><th scope="row"><small></small>No registration</th><td>0.406</td><td>6.73</td><td>0</td></tr></tbody></table></div>
+        <div><table><thead><tr><th scope="col">Method</th><th scope="col">Overlap<small>Dice ↑</small></th><th scope="col">Contours<small>HD95 px ↓</small></th><th scope="col">Smoothness<small>SD log J ↓</small></th></tr></thead><tbody><tr><th scope="row"><small>1</small>Greedy</th><td class="top">0.763</td><td class="top">2.97</td><td>0.068</td></tr><tr><th scope="row"><small>2</small>ANTs SyN</th><td>0.758</td><td>3.20</td><td>0.074</td></tr><tr><th scope="row"><small>3</small>MultiGradICON</th><td>0.755</td><td>3.21</td><td>0.067</td></tr><tr><th scope="row"><small>4</small>FireANTs greedy</th><td>0.749</td><td>3.18</td><td>0.067</td></tr><tr><th scope="row"><small>5</small>UniGradICON</th><td>0.747</td><td>3.35</td><td>0.073</td></tr><tr><th scope="row"><small>10</small>Warpfield</th><td>0.683</td><td>3.68</td><td class="top">0.025</td></tr><tr class="none"><th scope="row"><small></small>No registration</th><td>0.406</td><td>6.73</td><td>0</td></tr></tbody></table></div>
         <p>Greedy leads on overlap and on contours. The smoothest deformation, Warpfield's, comes tenth on overlap.</p>
         <p class="all"><b data-count="355">355</b> datasets: segmentation <b>185</b>, registration <b>112</b>, synthesis <b>58</b></p>
       </figure>
@@ -181,14 +182,14 @@
 <section class="sec wrap" id="proof" aria-labelledby="proof-t">
   <div class="head k-reveal"><h2 id="proof-t">Put to the test<small>In challenges, against the original, and in print.</small></h2></div>
   <div class="figures">
-    <a class="k-card k-reveal hue-studio" href="https://github.com/fideus-labs/KonfAI#the-engine"><b><span data-count="6">6</span></b><p>top-ranking results at MICCAI 2025 challenges were built with it.</p><span class="go">Which ones ↗</span></a>
-    <a class="k-card k-reveal hue-apps" href="https://konfai.readthedocs.io/en/latest/usage/large-images.html#patch-streaming"><b><span data-count="4.4">4.4</span>×</b><p>faster than the original TotalSegmentator on a standard CT, using 12× less memory.</p><span class="go">The measurements ↗</span></a>
+    <a class="k-card k-reveal hue-studio" href="https://github.com/fideus-labs/KonfAI#put-to-the-test"><b><span data-count="6">6</span></b><p>top-ranking results at MICCAI 2025 challenges were built with it.</p><span class="go">Which ones ↗</span></a>
+    <a class="k-card k-reveal hue-apps" href="https://konfai.readthedocs.io/en/latest/usage/large-images.html#faster-than-the-original-tools"><b><span data-count="4.4">4.4</span>×</b><p>faster than the original TotalSegmentator on a standard CT, with 12× less RAM.</p><span class="go">The measurements ↗</span></a>
     <article class="k-card paper k-reveal hue-engine"><h3>KonfAI: A Modular and Fully Configurable Framework for Deep Learning in Medical Imaging</h3><p>V. Boussot, J.-L. Dillenseger. arXiv:2508.09823, 2025.</p><p class="go"><a href="https://arxiv.org/abs/2508.09823">Read it on arXiv ↗</a> <a href="https://github.com/fideus-labs/KonfAI#citation">Cite it ↗</a></p></article>
   </div>
 </section>
 
 <section class="sec wrap hue-apps" id="impact" aria-labelledby="impact-t">
-  <div class="head k-reveal"><h2 id="impact-t">Home of IMPACT<small>Reasoning on anatomy, not on intensities, for three tasks.</small></h2><a href="apps.html">The IMPACT apps →</a></div>
+  <div class="head k-reveal"><h2 id="impact-t">Home of IMPACT<small>What a segmentation network sees in an image, not its intensities, for three tasks.</small></h2><a href="apps.html">The IMPACT apps →</a></div>
   <div class="facets k-card k-reveal">
     <div class="pick">
       <div role="tablist" aria-label="IMPACT, one part at a time"><button type="button" role="tab" id="t-representations" aria-selected="true">Representations</button><button type="button" role="tab" id="t-registration" aria-selected="false" tabindex="-1">Registration</button><button type="button" role="tab" id="t-synthesis" aria-selected="false" tabindex="-1">Synthesis</button><button type="button" role="tab" id="t-segmentation" aria-selected="false" tabindex="-1">Segmentation</button><button type="button" role="tab" id="t-large-pairs" aria-selected="false" tabindex="-1">Large pairs</button></div>

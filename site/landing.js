@@ -563,7 +563,7 @@ var cards = function (whose) { // the methods, each with its apps: one method ma
 // ---- the gallery: a card per method, a dozen at first; a search or a task leaves those that match ----
 if (shelf) (function () {
   var racks = shelf.querySelectorAll(".apps"), have = shelf.querySelector(".have"), find = document.getElementById("find"), more = shelf.querySelector(".more"), said = shelf.querySelector("[role=status]"), tiles = [], task = "", words = [], whole = false;
-  var fits = function (app) { return (!task || (task === "favorites" ? app.starred : task === "clicks" ? app.said.protocols : app.task === task)) && words.every(function (w) { return app.words.includes(w.length < 4 ? " " + w : w); }); }; // a short word starts one: "CT" is not in "structures"
+  var fits = function (app) { return (!task || (task === "favorites" ? app.starred : task === "clicks" ? app.said.protocols : task === "microscopy" ? app.about.includes(" microscopy") : app.task === task)) && words.every(function (w) { return app.words.includes(w.length < 4 ? " " + w : w); }); }; // a short word starts one: "CT" is not in "structures"
   var tells = function (tile) { return tile.card.some(function (app) { return words.every(function (w) { return app.about.includes(w.length < 4 ? " " + w : w); }); }); };
   var tile = function (card) {
     var box = el("article", "app k-card " + HUES[card[0].task]), name = el("a", "", card[0].title), h = el("h3");
@@ -579,7 +579,7 @@ if (shelf) (function () {
       tile.classList.toggle("off", !first); if (first) tile.querySelector("a").href = address(first, "inference");
       return first;
     }).length;
-    shelf.classList.toggle("few", few); more.hidden = !few; more.querySelector("b").textContent = left;
+    shelf.classList.toggle("few", few); more.hidden = !few; more.querySelector("b").textContent = left + " methods";
     racks[1].parentNode.hidden = !racks[1].querySelector(".app:not(.off)");
     said.textContent = !tiles.length || !task && !words.length ? "" : left ? left + (left > 1 ? " apps" : " app") : "No app matches" + (task ? " in this group: try All." : ". Try an organ, a scan or a method.");
   };
@@ -707,7 +707,8 @@ if (desk) (function () {
     }); }
   };
   var terms = function () { // the app's own license when its folder holds one, else its repository's
-    var a = q(".terms a"); a.href = HUB + app.ref.replace(":", app.licensed ? "/blob/main/" : "/tree/main/") + (app.licensed ? "/LICENSE" : ""); a.textContent = app.license && app.license !== "other" ? "License: " + app.license : "Its license";
+    var by = q(".by"), code = String(app.said.source || ""); by.textContent = app.said.paper ? "By " + app.said.paper + " · " : ""; if (/^https:/.test(code)) { var link = el("a", "", "Their code ↗"); link.href = code; by.append(link, " · "); }
+    var a = q(".terms > a"); a.href = HUB + app.ref.replace(":", app.licensed ? "/blob/main/" : "/tree/main/") + (app.licensed ? "/LICENSE" : ""); a.textContent = app.license && app.license !== "other" ? "License: " + app.license : "Its license";
   };
   cmd.firstElementChild.addEventListener("click", function () { setTimeout(function () { if (cmd.open) cmd.scrollIntoView({ block: "nearest" }); }); });
   var here = function () { // KonfAI Edge's elements, loaded once: the app keeps its image and what it made from a task to the next
