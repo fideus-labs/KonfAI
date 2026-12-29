@@ -85,6 +85,21 @@ The train/validation split is drawn on the cases found at each launch. If cases 
 renamed, `RESUME` warns and names the cases that changed side. To keep a split fixed, give `validation` as a
 list of case names.
 
+### Cross-validation
+
+Write the held-out cases of each fold in a text file, one name per line. Train once per fold, with its file and a
+name of its own:
+
+```yaml
+Trainer:
+  train_name: FOLD_0
+  Dataset:
+    validation: ./folds/fold_0.txt
+```
+
+Then `konfai PREDICTION --models` takes the checkpoints of all the folds and combines them as an ensemble. An
+assistant connected to the {doc}`MCP server <../usage/mcp>` can write the files with `generate_folds`.
+
 ## Top-level fields
 
 | Field | Default | Effect |
