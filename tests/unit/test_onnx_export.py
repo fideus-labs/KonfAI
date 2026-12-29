@@ -211,6 +211,25 @@ def test_the_weights_of_a_network_nested_in_another_are_named_after_their_parame
     assert "net.Refine.weight" in names and not [name for name in names if name.startswith("const.net")]
 
 
+def test_a_network_with_a_forward_of_its_own_is_refused(tmp_path):
+    # KonfAI runs that forward, and a graph follows the modules alone: it would answer something else in silence.
+    pytest.importorskip("onnx")
+    from konfai.export import export_to_onnx
+    from konfai.network.network import Network
+    from konfai.utils.errors import PredictorError
+
+    class Swapped(Network):
+        def __init__(self) -> None:
+            super().__init__(in_channels=1, dim=2)
+            self.add_module("Conv", torch.nn.Conv2d(1, 2, 1))
+
+        def forward(self, batch_sample, output_layers=(), clock=None):
+            return [(name, layer.flip(1)) for name, layer in super().forward(batch_sample, output_layers, clock)]
+
+    with pytest.raises(PredictorError, match="Swapped has a forward of its own"):
+        export_to_onnx(Swapped().eval(), tmp_path, torch.zeros(1, 1, 8, 8), ["Conv"])
+
+
 @pytest.mark.parametrize("dropped", [0.0, 0.5])
 def test_a_training_reads_every_module_of_the_model_from_a_graph_of_its_own(tmp_path, dropped):
     # The prediction's graph ends on its head: a loss on the Softmax past it needs the graph of a training, which drops

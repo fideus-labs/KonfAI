@@ -49,11 +49,11 @@ is done when it **writes what the authors' code writes**, and not before.
 1. **Read the authors' inference, all of it**: their config, the checkpoint's keys, the prediction code, for an archive
    what it runs. Write one line a step in `model.py`'s docstring: theirs, then the KonfAI one. The checklist is in
    porting.md.
-2. **The network**: KonfAI's catalogue when it is weight-exact (`konfai/models/python/segmentation/`), otherwise
-   `model.py`. It never reads the case's attributes. Networks whose outputs are summed or averaged inside the method
-   are one network with sub-modules. Models that each write their own classes into one map are `"models"` of `app.json`
-   with `combine: Concat`, an `Argmax` a model, then `MergeLabels`. A constant input that is not the image (a text
-   prompt) is computed once and kept as a buffer.
+2. **The network**: KonfAI's catalogue when it is weight-exact (`konfai/models/python/segmentation/`, and
+   `konfai/models/yaml/` for MONAI's), otherwise `model.py`. It never reads the case's attributes. Networks whose
+   outputs are summed or averaged inside the method are one network with sub-modules. Models that each write their own
+   classes into one map are `"models"` of `app.json` with `combine: Concat`, an `Argmax` a model, then `MergeLabels`. A
+   constant input that is not the image (a text prompt) is computed once and kept as a buffer.
 3. **The weights**: a `convert.py` beside `model.py` fetches them by URL and SHA-256, loads them, checks the port's
    logits against the authors' network on a random input (0 to 2e-5 when faithful) and writes `.safetensors` with
    `save_weights` (`konfai/utils/runtime/environment.py`).
@@ -63,7 +63,8 @@ is done when it **writes what the authors' code writes**, and not before.
    the authors'.
 6. **The other configs**: `Evaluation.yml`, `Uncertainty.yml` when the app has several models or test-time copies,
    `Config.yml` (the authors' training) when it can be fine-tuned.
-7. **Bundle it**:
+7. **Bundle it**, each config with every default written (`konfai PREDICTION --init -c Prediction.yml`, and so on for
+   the others):
 
    ```bash
    konfai-apps bundle MyMethod --out apps --app-json app.json --config Prediction.yml Evaluation.yml Config.yml \
@@ -98,15 +99,44 @@ konfai-apps check apps/MyMethod -i case.nii.gz --gt truth.nii.gz   # every featu
 | the authors' result | `konfai-apps compare`, on every case of "Before any code" |
 | streaming, ensemble, copies, evaluation, uncertainty, fine-tuning | `konfai-apps check`, one line each |
 | a case of any size | the same peak memory on the largest case and on it grown twice (proof.md) |
+| the browser | `konfai-apps compare`, the page's result against the port's ("In the browser") |
 
 **When it differs**, find the step, never widen the limit: (a) dump the network's input on both sides, (b) dump the map
 before the way back, (c) run the authors' code with the suspected step switched to the port's, and compare both ways.
 
+## In the browser
+
+KonfAI Edge runs the app in a browser tab, on the reader's GPU, with nothing to install. Add `--onnx` to the
+`konfai-apps bundle` of step 7, each time you bundle (it needs `pip install 'konfai[export]'`): it writes the network
+beside the weights, `model.onnx` and `manifest.json`, with `model.train.onnx` when the app has a `Config.yml`. The
+window, the inputs and the outputs are read from `Prediction.yml`, and a graph that does not give what the network gives
+is refused.
+
+- **The modules your network holds are exported**, those you wrote in `model.py` too, whatever their `forward` does in
+  torch. When every step around the network is one of KonfAI's stages, there is nothing more to do.
+- **The model calls its networks itself** (one a click, a detector then its classifier), in a `forward` of the `Network`
+  class: name them in `graphs` (`docs/source/reference/components/models.md`, "Sub-networks").
+- **A stage, a registration engine or a `forward` of the `Network` class of your own** is Python, which a browser does
+  not run. The export does not look at the stages: the page names the one it cannot run. It takes a WebAssembly module
+  (`--extension`), which KonfAI's maintainers write for now: bring the Python app, and name those classes in the report.
+  Before that, look again for a stage of KonfAI that is exact.
+
+Try the bundled folder before publishing it: serve [references/try.html](references/try.html) on `localhost`
+(`python -m http.server`), open it in Chrome 137 or later, choose the folder, run the case, save the output from its
+link under Run (it has the name of its group), and hold it to the port's own:
+
+```bash
+konfai-apps compare Output.mha out/.../Output.mha
+```
+
+When the page finds no graphics card on Linux, start Chrome with `--enable-unsafe-webgpu --enable-features=Vulkan`.
+
 ## Report
 
 A `REPORT.md` in the app's folder: the form and why, the cases, each comparison's numbers with the authors' own spread,
-the peak memory at both sizes, what the port leaves out and what that costs, the licences of the weights and of their
-training data. It is published with the app: no local path, machine name or working note.
+the peak memory at both sizes, whether it runs in the browser, what the port leaves out and what that costs, the
+licences of the weights and of their training data. It is published with the app: no local path, machine name or
+working note.
 
 Never change a limit, a stage of KonfAI or the authors' code to make a port pass (`--again` changes none: it is the
 authors' own spread). Never publish an app without the user's word.

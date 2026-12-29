@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Try an app in the browser</title>
+<script type="module" src="https://cdn.jsdelivr.net/npm/@fideus-labs/konfai-edge@0.1.1/js/konfai-elements.js"></script>
+<label>The app's folder <input type="file" webkitdirectory></label>
+<konfai-app></konfai-app>
+<script>
+  document.querySelector("input").onchange = ({ target: { files } }) => {
+    const inside = (file) => file.webkitRelativePath.split("/").slice(1).join("/");
+    const name = files[0].webkitRelativePath.split("/")[0];
+    document.querySelector("konfai-app").app = { name, files: Object.fromEntries([...files].map((file) => [inside(file), file])) };
+  };
+</script>
