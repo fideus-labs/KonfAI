@@ -72,7 +72,7 @@ html { -webkit-text-size-adjust: 100%; }
 .desk .as button:hover { color: var(--ink); border-color: var(--k-hue); } .desk .as button[aria-pressed="true"] { color: var(--ink); border-color: var(--k-hue); background: color-mix(in srgb, var(--k-hue) 24%, transparent); }
 .inner .cmd pre { margin: 12px 0 0; padding: 14px 74px 14px 16px; font-size: 13px; border-color: color-mix(in srgb, var(--k-hue) 50%, var(--line)); border-radius: 12px; }
 .cmd pre code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; } .cmd pre code span { display: inline-block; max-width: 100%; } .cmd[data-way="python"] pre code { white-space: pre; overflow-x: auto; } .cmd .copy-btn { opacity: 1; }
-.inner .cmd .to { margin: 0; font-size: 15px; color: var(--muted); }
+.inner .cmd :is(.to, .more) { margin: 0; font-size: 15px; color: var(--muted); } .inner .cmd .more { margin-top: 12px; } .more code { overflow-wrap: anywhere; } .who .else { font-size: 14px; }
 .cmd[data-way="slicer"] pre, .cmd:not([data-way="slicer"]) .to, #app:not([data-task="training"]) .from, .cmd:not([data-way="terminal"]) .from { display: none; }
 .inner figure { margin: 1.5rem 0; }
 .inner figure img { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--k-r-2); }

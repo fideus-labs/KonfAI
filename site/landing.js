@@ -639,10 +639,11 @@ document.addEventListener("click", function (e) {
 var saveAs = function (page) {
   var row = el("div", "tabs"), says = el("small"), kind = function (ext) { return ext === "ome.zarr" ? "omezarr" : ext; }; page.dataset.formats = "";
   var write = async function (ext) {
-    var ran = page.ran.inference, { call } = await import(EDGE), folder = ext === "ome.zarr" ? await showDirectoryPicker({ mode: "readwrite" }) : null; // a store is a folder
+    var ran = page.ran.inference, given = [Object.values(page.inputs)[0]].flat(), { call } = await import(EDGE), folder = ext === "ome.zarr" ? await showDirectoryPicker({ mode: "readwrite" }) : null; // a store is a folder
     says.textContent = "Writing…";
     for (var path of Object.values(ran.outputs).flat()) {
-      var at = path.split("/").slice(5).join("/"), of = Object.values(ran.outputs).some(function (all) { return all.length > 1; }) ? at.split("/").slice(-2)[0] + "_" : "", // several images: the case in each name
+      var at = path.split("/").slice(5).join("/"), image = given[+(/(?:^|\/)P(\d{3})\//.exec(at) || [0, 0])[1]] ?? "", // case P000 is the first image
+        of = String(image.main ?? image.name ?? image).split("/").pop().replace(/\.(nii\.gz|ome\.zarr|[^.]+)$/i, "").replace(/[^\w.-]+/g, "-").replace(/.$/, "$&_"), // a result is named after its image
         [name, stem, had] = /([^/]+?)\.(mha|nii|nii\.gz|nrrd|ome\.zarr)$/.exec(at) || []; if (!name) continue; // a transform has one format
       var files = {}, chain = { Write: { dataset: "./Saved:" + kind(ext) } };
       for (var [file, blob] of Object.entries(ran.files)) if (file === at || file.startsWith(at + "/")) files["Dataset/P000/" + file.slice(at.length - name.length)] = blob;
@@ -696,7 +697,9 @@ if (desk) (function () {
     var code = q("pre code"), python = way === "python" && !own;
     code.textContent = own ? "pip install konfai huggingface_hub\nhf download " + EXAMPLE.replace("datasets/", "") + ' --repo-type dataset --include "' + FOLDER + '*" --local-dir .\ncd ' + FOLDER + "\nkonfai TRAIN --config Config.yml --gpu 0" : way === "page" ? embedded(app.ref + (app.preset ? "#" + app.preset : ""), task === "inference" ? "" : CHAIN[task]) : python ? "# pip install " + lines.pip + "\n" + lines[task][1] + "\n    # the result is under output/, the scores under evaluation/" : "pip install " + (scratch ? "konfai huggingface_hub" : lines.pip) + "\n# no graphics card: add --extra-index-url https://download.pytorch.org/whl/cpu to it, a much smaller download\n" + lines[scratch ? "scratch" : task][0];
     if (!python) code.replaceChildren(...code.textContent.split(/(\s)/).map(function (w) { return w.trim() ? el("span", "", w) : w; })); // a word is never cut: "-o" stays whole
-    q("[data-for=slicer] a").href = "https://github.com/vboussot/" + (pair && !flat(app) ? "SlicerImpactReg#-quick-start-in-slicer" : "SlicerKonfAI#-quick-start");
+    q("[data-for=slicer] a").href = "https://github.com/vboussot/" + (pair && !flat(app) ? "SlicerImpactReg#-quick-start-in-slicer" : "SlicerKonfAI#-quick-start"); q("[data-for=slicer] b").textContent = pair && !flat(app) ? "ImpactReg" : "KonfAI";
+    var home = app.ref && app.ref.split(":"); q("[data-for=files]").hidden = own || pair || task !== "inference" || way !== "terminal";
+    if (home) [q("[data-for=files] .get").textContent, q("[data-for=files] .put").textContent, q("[data-for=files] .was").textContent] = ["hf download " + home[0] + ' --include "' + home[1] + '/*" --local-dir .', "./" + home[1], app.ref];
     var now = app, says = q(".weighs"); says.hidden = true;
     if (runs) { here(); if (!own) weight(app).then(function (bytes) { // before an image is given
       if (now !== app || bytes < 1e6) return;
@@ -778,6 +781,7 @@ if (desk) (function () {
     if (!location.search && !location.hash) return;
     if (history.state && history.state.over) history.back(); else history.replaceState(null, "", location.pathname);
   });
+  q(".else").onclick = function (e) { e.preventDefault(); cmd.open = true; cmd.scrollIntoView({ block: "center" }); cmd.firstElementChild.focus({ preventScroll: true }); };
   uses.addEventListener("click", function (e) { var a = e.target.closest("a"); if (a) { e.preventDefault(); history.replaceState(history.state, "", a.getAttribute("href")); show(); } }); // Back leaves the app, not the task
   which.addEventListener("change", function () { // another model of the method, on the same images
     var next = card[which.selectedIndex], held = { inputs: Object.values(page.inputs || {}), references: Object.values(page.evaluation && page.evaluation.references || {}) };
