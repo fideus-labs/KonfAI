@@ -384,7 +384,7 @@ var copies = function (app) { return (app.said.models || []).length < 2 && app.s
 var flat = function (app) { return String(app.said.dimensions) === "2"; }; // it reads photographs alone: a registration of two is run as any other app, impact-reg-konfai registers volumes
 var takes = function (app) { // the files an app needs, one named scan, several by what they are
   var needed = Object.entries(app.said.inputs || {}).filter(function (slot) { return slot[1].required !== false; });
-  return needed.length < 2 ? ["scan.nii.gz"] : needed.map(function (slot) { return slot[0].toLowerCase() + (slot[1].volume_type === "FIDUCIALS" ? ".fcsv" : flat(app) ? ".png" : ".nii.gz"); });
+  return needed.length < 2 ? [flat(app) ? "image.png" : "scan.nii.gz"] : needed.map(function (slot) { return slot[0].toLowerCase() + (slot[1].volume_type === "FIDUCIALS" ? ".fcsv" : flat(app) ? ".png" : ".nii.gz"); });
 };
 var COMMANDS = {
   pair: function (app) { // a registration: impact-reg-konfai reads IMPACT-Reg's repository unless told another. Its uncertainty is how two presets disagree
@@ -489,6 +489,7 @@ var draw = function (app) { // the result under the plane of light. Past the pla
   body.append(range); viz.append(body); if (app.input) viz.append(el("b", "", app.names[0]), el("b", "", app.names[1]));
   return lit(viz);
 };
+var stem = function (word) { return word.replace(/^synth.*/, "synth").replace(/(.{4})(ies|ei|eus|ae)$/, "$1").replace(/(...)s$/, "$1"); }; // lungs finds lung, nuclei finds nucleus, synthetic finds synthesis
 var plain = function (text) { return text.toLowerCase().replace(/[^a-z0-9.]+/g, " ").replace(/\bmri\b/g, "mr").trim(); };
 var address = function (app, task) { return "apps.html?app=" + encodeURIComponent(app.ref).replace(/%2F/g, "/").replace(/%3A/g, ":") + (app.preset ? "&preset=" + encodeURIComponent(app.preset) : "") + "#" + task; };
 var FAVORITES = "konfai-favorites", favorites = function () { try { return JSON.parse(localStorage.getItem(FAVORITES)) || []; } catch (error) { return []; } }; // the apps the reader starred, by name, in this browser alone
@@ -577,7 +578,7 @@ if (shelf) (function () {
     }).length;
     shelf.classList.toggle("few", few); more.hidden = !few; more.querySelector("b").textContent = left;
     racks[1].parentNode.hidden = !racks[1].querySelector(".app:not(.off)");
-    said.textContent = !tiles.length || !task && !words.length ? "" : left ? left + (left > 1 ? " apps" : " app") : "No app matches. Try an organ, a scan or a method.";
+    said.textContent = !tiles.length || !task && !words.length ? "" : left ? left + (left > 1 ? " apps" : " app") : "No app matches" + (task ? " in this group: try All." : ". Try an organ, a scan or a method.");
   };
   var fill = function (rack, whose) { return cards(whose).then(function (found) { // the favorites first
     found = found.sort(function (a, b) { return starred(b) - starred(a); }).map(tile); rack.replaceChildren(...found); tiles = tiles.concat(found); sort(); }); };
@@ -592,7 +593,7 @@ if (shelf) (function () {
     task = chip.dataset.task; sort();
   });
   document.addEventListener("favorites", sort);
-  find.addEventListener("input", function () { words = plain(find.value).split(" ").map(function (w) { return { tooth: "teeth", foot: "feet" }[w] || (w.length > 3 ? w.replace(/(ies|s)$/, "") : w); }).filter(Boolean); sort();
+  find.addEventListener("input", function () { words = plain(find.value).split(" ").map(function (w) { return { tooth: "teeth", foot: "feet" }[w] || stem(w); }).filter(Boolean); sort();
     racks.forEach(function (rack) { rack.append(...tiles.filter(function (tile) { return tile.parentNode === rack; }).sort(function (a, b) { return tells(b) - tells(a); })); }); // the apps about it, then those that also find it
   });
   more.addEventListener("click", function () { whole = true; sort(); });
@@ -683,7 +684,7 @@ if (desk) (function () {
     runs = ready && !blocked && "Suspending" in WebAssembly; // JSPI, by which the engine waits on the graphics card
     if (task === "training" && way === "slicer") way = "terminal";
     scratch = task === "training" && from === "scratch" && way === "terminal"; lines = own ? null : pair && !flat(app) ? COMMANDS.pair(app) : COMMANDS.app(app);
-    desk.dataset.task = own ? "own" : task; if (desk.dataset.runs !== String(runs)) { desk.dataset.runs = runs; cmd.open = !runs; } cmd.dataset.way = way; desk.dataset.alone = alone && task === "evaluation";  q(".needs").hidden = runs || !ready && task !== "training"; if (!blocked) q(".needs").textContent = ready ? NEEDS : "It trains on your computer, from a terminal. The dataset is a folder per case:"; q(".what").hidden = pair; // a registration is scored with the transform it just gave
+    desk.dataset.task = own ? "own" : task; if (desk.dataset.runs !== String(runs)) { desk.dataset.runs = runs; cmd.open = !runs; } cmd.dataset.way = way; desk.dataset.alone = alone && task === "evaluation";  q(".needs").hidden = runs || !ready && task !== "training"; if (!blocked) q(".needs").textContent = ready ? NEEDS : "It trains on your computer, from a terminal. The dataset is a folder per case, a file per group of the app's Config.yml: Dataset/CASE_001/" + Object.keys(app.said.inputs || {}).concat("…").join(".mha, "); q(".what").hidden = pair; // a registration is scored with the transform it just gave
     if (desk.open) document.title = app.title + (own ? "" : " · " + task) + " · KonfAI Apps";
     uses.querySelectorAll("a").forEach(function (a) { a.hidden = own || !does(app, a.dataset.task); if (a.dataset.task === task) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current"); });
     cmd.querySelectorAll("[data-way]").forEach(function (b) { b.hidden = b.dataset.way === "slicer" ? task === "training" : b.dataset.way === "python" && own; b.setAttribute("aria-pressed", b.dataset.way === way); });
