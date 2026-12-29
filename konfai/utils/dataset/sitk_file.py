@@ -658,9 +658,9 @@ class SitkFile(AbstractFile):
                     stream.write_slice(tuple(slice(0, extent) for extent in data.shape), data)
         elif len(data.shape) == 2 and data.shape[1] == 3 and data.shape[0] > 0:
             _refuse_a_shared_entry(f"{self.filename}{name}", "fcsv")
-            data = np.round(data, 4)
             labels = json.loads(attributes["Labels"]) if "Labels" in attributes else None
-            write_landmarks(data, Path(f"{self.filename}{name}.fcsv"), labels)  # a label per point, or refused
+            # A label per point, or refused.
+            write_landmarks(np.round(data, 4), Path(f"{self.filename}{name}.fcsv"), labels)
         elif "path" in attributes:
             _refuse_a_shared_entry(f"{self.filename}{name}", "xml")
             if os.path.exists(f"{self.filename}{name}.xml"):

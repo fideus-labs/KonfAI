@@ -386,11 +386,12 @@ var takes = function (app) { // the files an app needs, one named scan, several 
   var needed = Object.entries(app.said.inputs || {}).filter(function (slot) { return slot[1].required !== false; });
   return needed.length < 2 ? ["scan.nii.gz"] : needed.map(function (slot) { return slot[0].toLowerCase() + (slot[1].volume_type === "FIDUCIALS" ? ".fcsv" : flat(app) ? ".png" : ".nii.gz"); });
 };
+var script = function (head, body) { return head + '\nif __name__ == "__main__":  # its workers import this file\n' + "    " + body.replace(/\n(?=.)/g, "\n    "); };
 var COMMANDS = {
   pair: function (app) { // a registration: impact-reg-konfai reads IMPACT-Reg's repository unless told another. Its uncertainty is how two presets disagree
     var pairs = app.presets.slice(0, 2).map(function (p) { return app.name + "#" + p; }), named = pairs[0] || app.name;
     var home = app.ref.split(":")[0], away = home !== "VBoussot/ImpactReg", run = (away ? "KONFAI_IMPACTREG_REPO=" + word(home) + " " : "") + "impact-reg-konfai ", both = " -f fixed.nii.gz -m moving.nii.gz";
-    var python = function (lines) { return "from pathlib import Path\n" + (away ? 'import os\n\nos.environ["KONFAI_IMPACTREG_REPO"] = ' + JSON.stringify(home) + "  # before the import\n" : "") + "from impact_reg_konfai.impact_reg import ImpactRegKonfAIApp\n\napp = ImpactRegKonfAIApp()\n" + lines; };
+    var python = function (lines) { return script("from pathlib import Path\n" + (away ? 'import os\n\nos.environ["KONFAI_IMPACTREG_REPO"] = ' + JSON.stringify(home) + "  # before the import\n" : "") + "from impact_reg_konfai.impact_reg import ImpactRegKonfAIApp\n", "app = ImpactRegKonfAIApp()\n" + lines); };
     var pair = '    [Path("fixed.nii.gz")], [Path("moving.nii.gz")],\n';
     return { pip: "impact-reg-konfai",
       inference: [run + "register " + named + both + " -o output/ --gpu 0", python('app.register(\n    ["' + named + '"],\n' + pair + '    output=Path("output"), gpu=[0],\n)')],
@@ -399,7 +400,7 @@ var COMMANDS = {
   },
   app: function (app) {
     var files = takes(app), given = files.map(function (f) { return " -i " + word(f); }).join(""), paths = "    [" + files.map(function (f) { return "[Path(" + JSON.stringify(f) + ")]"; }).join(", ") + "]", tta = copies(app);
-    var python = function (lines) { return 'from pathlib import Path\nfrom konfai_apps import KonfAIApp\n\napp = KonfAIApp(\n    "' + app.ref + '",\n    download=False,\n    force_update=False,\n)\n' + lines; }, at = app.ref.split(":");
+    var python = function (lines) { return script("from pathlib import Path\nfrom konfai_apps import KonfAIApp\n", 'app = KonfAIApp(\n    "' + app.ref + '",\n    download=False,\n    force_update=False,\n)\n' + lines); }, at = app.ref.split(":");
     return { pip: "konfai-apps",
       inference: ["konfai-apps infer " + app.ref + given + " -o output/", python("app.infer(\n" + paths + ',\n    output=Path("output"), gpu=[0],\n)')],
       evaluation: ["konfai-apps eval " + app.ref + " -i result.nii.gz --gt reference.nii.gz -o evaluation/", python('app.evaluate(\n    [[Path("result.nii.gz")]], gt=[[Path("reference.nii.gz")]],\n    output=Path("evaluation"), gpu=[0],\n)')],
@@ -743,7 +744,7 @@ if (desk) (function () {
   // a training of one's own: the example's folder on Hugging Face, or the reader's, then the app its App/ makes of the checkpoint, run on the scan held out
   var files = {}, example = function () {
     var before = workflow.files;
-    return fetch(HUB + "api/" + EXAMPLE + "/tree/main/" + FOLDER + "?recursive=true", quiet).then(answer).then(function (found) {
+    return fetch(HUB + "api/" + EXAMPLE + "/tree/main/" + FOLDER.slice(0, -1) + "?recursive=true", quiet).then(answer).then(function (found) {
       found.forEach(function (f) { if (f.type === "file") files[f.path.slice(FOLDER.length)] = HUB + EXAMPLE + "/resolve/main/" + f.path; });
       if (workflow.files === before) workflow.files = files; // not over a folder chosen meanwhile
     }).catch(function () {}); // without it, the reader chooses a folder

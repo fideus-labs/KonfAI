@@ -297,7 +297,7 @@ export default function Scout({
                 {spent.tool_calls ?? "?"}
                 {limits.max_tool_calls != null && <span className="dim">/{limits.max_tool_calls}</span>} calls ·{" "}
                 {spent.images ?? report.usage?.images_sent ?? "?"}
-                {limits.max_images != null && <span className="dim">/{limits.max_images}</span>} images
+                {limits.max_images != null && <span className="dim">/{limits.max_images}</span>} views
                 {report.usage?.cost_usd != null && <> · ${report.usage.cost_usd.toFixed(2)}</>}
                 {report.budget?.exhausted && <span className="warn"> · exhausted: {report.budget.exhausted}</span>}
               </dd>
