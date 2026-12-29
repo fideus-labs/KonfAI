@@ -514,8 +514,7 @@ def test_canonical_without_resampling_is_nibabels_closest_canonical() -> None:
     written = attribute.get_np_array("Direction").reshape(3, 3) @ np.diag(attribute.get_np_array("Spacing"))
     got[:3, :3] = lps_to_ras @ written
     got[:3, 3] = lps_to_ras @ attribute.get_np_array("Origin")
-    # KonfAI keeps a header in float32, as NIfTI does.
-    np.testing.assert_allclose(got, want.affine, rtol=0, atol=1e-5)
+    np.testing.assert_allclose(got, want.affine, rtol=0, atol=1e-12)  # doubles: `centers` places a grid by 1e-8
 
     stage = Canonical(resample=False)
     assert stage.patch_locality(Attribute(geometry(origin.tolist(), spacing.tolist(), direction))).kind == (

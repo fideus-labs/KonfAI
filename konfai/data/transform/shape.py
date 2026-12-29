@@ -1053,7 +1053,7 @@ class Canonical(TransformInverse):
     def _reorientation(self, cache_attribute: Attribute) -> torch.Tensor:
         """The map taking an output coordinate onto the input it comes from, in (x, y, z): a pixel
         sits at ``D @ (spacing * index) + origin``, so the map is ``D^-1 @ C``."""
-        initial_matrix = cache_attribute.get_tensor("Direction").reshape(3, 3).to(torch.double)
+        initial_matrix = torch.tensor(cache_attribute.get_np_array("Direction")).reshape(3, 3)
         return initial_matrix.inverse() @ self.canonical_direction
 
     def _orthogonal_remap(self, cache_attribute: Attribute) -> AxisRemap | None:
@@ -1154,9 +1154,9 @@ class Canonical(TransformInverse):
         del name
         if not Grid.readable(cache_attribute) or cache_attribute.get_np_array("Direction").size != 9:
             return
-        initial_matrix = cache_attribute.get_tensor("Direction").reshape(3, 3).to(torch.double)
-        initial_origin = cache_attribute.get_tensor("Origin")
-        spacing = cache_attribute.get_tensor("Spacing").to(torch.double)
+        initial_matrix = torch.tensor(cache_attribute.get_np_array("Direction")).reshape(3, 3)
+        initial_origin = torch.tensor(cache_attribute.get_np_array("Origin"))
+        spacing = torch.tensor(cache_attribute.get_np_array("Spacing"))
         remap = self._grid_remap(cache_attribute)
         half_extent = Canonical._half_extent(source_spatial_shape, spacing)
         # Unresampled, the axes are the case's own, permuted and flipped: D @ M, oblique as it was.
