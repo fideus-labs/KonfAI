@@ -855,7 +855,7 @@ class _DisplacementSource:
         # float32 field stays float32 under float64, which widens nothing and lets the region take
         # sitk.Warp; a float64 field narrows only under `precision: fast`.
         data = np.asarray(data)
-        ceiling = np.dtype(dtype)
+        ceiling: np.dtype = np.dtype(dtype)
         held = data.dtype if data.dtype.kind == "f" and 4 <= data.dtype.itemsize <= ceiling.itemsize else ceiling
         field = torch.from_numpy(np.ascontiguousarray(data, dtype=held))
         if field.shape[0] != channels:

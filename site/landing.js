@@ -386,7 +386,7 @@ var takes = function (app) { // the files an app needs, one named scan, several 
   var needed = Object.entries(app.said.inputs || {}).filter(function (slot) { return slot[1].required !== false; });
   return needed.length < 2 ? [flat(app) ? "image.png" : "scan.nii.gz"] : needed.map(function (slot) { return slot[0].toLowerCase() + (slot[1].volume_type === "FIDUCIALS" ? ".fcsv" : flat(app) ? ".png" : ".nii.gz"); });
 };
-var script = function (head, body) { return head + '\nif __name__ == "__main__":  # its workers import this file\n' + body.replace(/^(?=.)/gm, "    "); };
+var script = function (head, body) { return head + '\nif __name__ == "__main__":  # its workers import this file\n' + "    " + body.replace(/\n(?=.)/g, "\n    "); };
 var embedded = function (ref, chain) { return '<script type="module" src="' + EDGE + '"><\/script>\n<konfai-app ref="' + ref + '"' + (chain ? ' chain="' + chain + '"' : "") + '></konfai-app>'; }; // the two lines another page takes
 var WHERE = "  # its last line says where the result is";
 var COMMANDS = {
