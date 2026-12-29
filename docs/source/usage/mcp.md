@@ -23,7 +23,21 @@ To serve code you edited, install from a checkout:
 pip install -e ".[dev,imaging]" -e ./konfai-apps -e ./konfai-mcp
 ```
 
-Point an MCP client at the `konfai-mcp` command. Example client entry:
+Point your assistant at the `konfai-mcp` command, by its full path when it is in a virtual environment.
+
+Claude Code:
+
+```bash
+claude mcp add konfai -- /path/to/venv/bin/konfai-mcp
+```
+
+Claude Desktop and Cursor, in `claude_desktop_config.json` or `.cursor/mcp.json`:
+
+```json
+{"mcpServers": {"konfai": {"command": "/path/to/venv/bin/konfai-mcp"}}}
+```
+
+Codex, in `~/.codex/config.toml`, here with the optional settings, which the others take under `env`:
 
 ```toml
 [mcp_servers.konfai]

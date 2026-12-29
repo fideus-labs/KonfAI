@@ -31,9 +31,14 @@
 
 <section class="hero small">
   <h1>KonfAI Scout</h1>
-  <p class="open"><a class="k-btn fill" href="studio.html#open" data-studio="?app=scout">Open my Scout</a></p>
+  <p class="open"><a class="k-btn fill" href="studio.html#open" data-studio="?app=scout">Open Scout in my Studio</a></p>
   <p>A score says how good a result is. Scout says where it is wrong, and why. It goes through a segmentation, a registration or a synthesis slice by slice, the way you would, and measures what looks off. It keeps apart what it suspects and what a measurement confirms. The views go to the model you choose: a local one keeps them on your computer, a cloud one takes them only once you allow it.</p>
   <p>Give it the image and the result. A reference is optional: with one, Scout can confirm an error by a measurement.</p>
+  <pre><code>pip install "konfai-scout[claude-code]"
+konfai-scout inspect --task segmentation --name case01 \
+    --input image=ct.nii.gz --input prediction=seg.nii.gz --labels 1=kidney \
+    --out reports/case01 --provider claude-code --allow-cloud-images</code></pre>
+  <p>It needs Python and a language model that sees images: the Claude CLI you are logged in to, as here, an API key, or <a href="https://konfai.readthedocs.io/en/latest/usage/scout.html">a local one</a>.</p>
 </section>
 
 <section id="try" aria-labelledby="try-t">

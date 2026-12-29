@@ -81,10 +81,11 @@
   </div>
   <konfai-workflow data-title="Your own network"></konfai-workflow>
   <konfai-app class="trained" data-title="Your trained network" hidden></konfai-app>
+  <p class="keep" hidden><button type="button" class="k-btn ghost">Save it as an app</button> then, on any computer: <code>konfai-apps infer pelvis -i scan.mha -o output/</code> <a href="https://konfai.readthedocs.io/en/latest/usage/packaging-apps.html" target="_blank" rel="noopener">Publish it</a>, then <a href="https://fidopt.io/#/contribute" target="_blank" rel="noopener">compare it on FidOpt</a>.</p>
   <figure class="face"></figure>
   <details class="cmd">
     <summary>Run it elsewhere</summary>
-    <div class="as" role="group" aria-label="Where to run it"><button type="button" data-way="terminal">Terminal</button><button type="button" data-way="python">Python</button><button type="button" data-way="slicer">3D Slicer</button></div>
+    <div class="as" role="group" aria-label="Where to run it"><button type="button" data-way="terminal">Terminal</button><button type="button" data-way="python">Python</button><button type="button" data-way="slicer">3D Slicer</button><button type="button" data-way="page">Web page</button></div>
     <div class="as from" role="group" aria-label="What the training starts from"><button type="button" data-from="weights">From its weights</button><button type="button" data-from="scratch">From scratch</button></div>
     <pre aria-live="polite"><code></code></pre>
     <p class="to" data-for="slicer">An extension runs it in 3D Slicer, beside your images. <a href="https://github.com/vboussot/SlicerKonfAI">Get the extension ↗</a></p>
