@@ -537,7 +537,7 @@ var appsOf = function (model) { // the apps of a repository, each from its app.j
 };
 var HUES = { segmentation: "hue-apps", synthesis: "hue-scout", registration: "hue-edge", app: "hue-mcp" };
 // KonfAI Edge's package, NiiVue included, from npm by jsDelivr: one address per version, the one every site loads. And the training's example, a folder of a dataset on Hugging Face
-var EDGE = "https://cdn.jsdelivr.net/npm/@fideus-labs/konfai-edge@0.1.0/js/konfai-elements.js", EXAMPLE = "datasets/VBoussot/konfai-demo", FOLDER = "Training/", HELD_OUT = "Dataset/1PC095/";
+var EDGE = "https://cdn.jsdelivr.net/npm/@fideus-labs/konfai-edge@0.1.1/js/konfai-elements.js", EXAMPLE = "datasets/VBoussot/konfai-demo", FOLDER = "Training/", HELD_OUT = "Dataset/1PC095/";
 var shelf = document.querySelector(".shelf"), listed;
 var ours = function (model) { return OURS.test(model.id); }, theirs = function (model) { return !ours(model); };
 var hub = function () { return listed = listed || fetch(HUB + "api/models?filter=konfai&sort=downloads&direction=-1&expand[]=siblings&expand[]=tags&expand[]=cardData&limit=1000", quiet).then(answer).then(function (models) { // `filter`: the API ignores `library`
