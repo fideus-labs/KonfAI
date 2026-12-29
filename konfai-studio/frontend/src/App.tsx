@@ -1092,15 +1092,15 @@ function Studio({ remote }: { remote: boolean }) {
         <span className="push" />
         {remote ? (
           <>
-            <span className="seg dim">private · your data stays on the server</span>
+            <span className="seg dim">private · volumes stay on the server; the chat and the views go to your model</span>
             <button className="seg signout" onClick={signOut} title="Sign out of Studio">
               Sign out
             </button>
           </>
         ) : (
           <span className="seg dim">
-            {/* No offline claim per backend: the openai-compatible base_url may point anywhere. */}
-            local · your imaging data stays on this machine
+            {/* The model may be a hosted one, and the openai-compatible base_url may point anywhere. */}
+            local · volumes stay here; the chat and the views go to your model
           </span>
         )}
       </div>
