@@ -794,7 +794,7 @@ if (desk) (function () {
   cmd.addEventListener("click", function (e) { var b = e.target.closest(".as button"); if (b) { if (b.dataset.from) from = b.dataset.from; else way = b.dataset.way; show(); } });
 
   // a training of one's own: the example's folder on Hugging Face, or the reader's, then the app its App/ makes of the checkpoint, run on the scan held out
-  var files = {}, kept, example = function () {
+  var files = {}, model, example = function () {
     var before = workflow.files;
     return fetch(HUB + "api/" + EXAMPLE + "/tree/main/" + FOLDER.slice(0, -1) + "?recursive=true", quiet).then(answer).then(function (found) {
       found.forEach(function (f) { if (f.type === "file") files[f.path.slice(FOLDER.length)] = HUB + EXAMPLE + "/resolve/main/" + f.path; });
@@ -810,12 +810,12 @@ if (desk) (function () {
     })).then(function (app) {
       if (workflow.files !== now) return; // another folder meanwhile
       trained.hidden = false; keep.hidden = !("showDirectoryPicker" in window);
-      kept = Object.fromEntries(app.concat([["PELVIS.safetensors", e.detail.files[last]]]));
-      trained.app = { name: "pelvis", files: kept };
+      model = Object.fromEntries(app.concat([["PELVIS.safetensors", e.detail.files[last]]]));
+      trained.app = { name: "pelvis", files: model };
       trained.case = { inputs: [files[HELD_OUT + "CT.mha"]], references: [files[HELD_OUT + "SEG.mha"]] };
     });
   });
-  keep.querySelector("button").onclick = function () { import(EDGE).then(function (edge) { edge.savedIn(Object.fromEntries(Object.entries(kept).map(function (f) { return ["pelvis/" + f[0], f[1]]; }))); }); };
+  keep.querySelector("button").onclick = function () { import(EDGE).then(function (edge) { edge.savedIn(Object.fromEntries(Object.entries(model).map(function (f) { return ["pelvis/" + f[0], f[1]]; }))); }); };
   trained.addEventListener("case", function () { trained.run().catch(function () {}); trained.scrollIntoView({ behavior: still ? "auto" : "smooth" }); });
 
   route();

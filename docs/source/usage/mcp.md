@@ -37,7 +37,8 @@ Claude Desktop and Cursor, in `claude_desktop_config.json` or `.cursor/mcp.json`
 {"mcpServers": {"konfai": {"command": "/path/to/venv/bin/konfai-mcp"}}}
 ```
 
-Codex, in `~/.codex/config.toml`, here with the optional settings, which the others take under `env`:
+Codex, in `~/.codex/config.toml`, here with a longer timeout for its tools and two optional variables, which the other
+clients take in an `env` entry:
 
 ```toml
 [mcp_servers.konfai]

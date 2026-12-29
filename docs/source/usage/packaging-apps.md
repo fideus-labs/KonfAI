@@ -126,8 +126,9 @@ and `--force-update` fetches it again over an earlier download.
 ## How it appears
 
 The [Apps page](https://fideus-labs.github.io/KonfAI/apps.html) and KonfAI Studio draw a card from the files of the
-repository. No app is written in them, so yours looks like the others as soon as it is published. The page lists every public repository with
-`library_name: konfai`, and shows yours under **From other authors**. To have it scored beside other methods,
+repository. No app is written in them, so yours looks like the others as soon as it is published. The page lists the public
+repositories with `library_name: konfai` that hold an app it can read, without those marked `"legacy": true`, and shows
+yours under **From other authors**. To have it scored beside other methods,
 [propose it to FidOpt](https://fidopt.io/#/contribute).
 
 ```{figure} ../_static/apps/contract.webp
