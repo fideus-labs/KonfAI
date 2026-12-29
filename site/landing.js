@@ -708,7 +708,9 @@ if (desk) (function () {
   };
   var terms = function () { // the app's own license when its folder holds one, else its repository's
     var by = q(".by"), code = String(app.said.source || ""); by.textContent = app.said.paper ? "By " + app.said.paper + " · " : ""; if (/^https:/.test(code)) { var link = el("a", "", "Their code ↗"); link.href = code; by.append(link, " · "); }
-    var a = q(".terms > a"); a.href = HUB + app.ref.replace(":", app.licensed ? "/blob/main/" : "/tree/main/") + (app.licensed ? "/LICENSE" : ""); a.textContent = app.license && app.license !== "other" ? "License: " + app.license : "Its license";
+    var a = q(".terms > a"); a.href = HUB + app.ref.replace(":", app.licensed ? "/blob/main/" : "/tree/main/") + (app.licensed ? "/LICENSE" : ""); var own = String(app.said.license || (app.license === "other" ? "" : app.license));
+    a.textContent = own ? "License: " + own.split(" AND ").map(function (part) { return part === "LicenseRef-no-license" ? "a part without a stated license" : part.replace("LicenseRef-", "").replace(/-(?=[a-z])/g, " "); }).join(" + ") : "Its license";
+    q(".fed").textContent = /-NC|noncommercial/i.test(app.said.training_license) ? " · Trained on data for non-commercial use" : "";
   };
   cmd.firstElementChild.addEventListener("click", function () { setTimeout(function () { if (cmd.open) cmd.scrollIntoView({ block: "nearest" }); }); });
   var here = function () { // KonfAI Edge's elements, loaded once: the app keeps its image and what it made from a task to the next
