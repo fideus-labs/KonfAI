@@ -117,10 +117,10 @@ is refused.
 - **A `forward` of the `Network` class of your own** (it calls one network a click, a detector then its classifier) is
   refused: name the networks it calls in `graphs` (`docs/source/reference/components/models.md`, "Sub-networks"), or
   write its steps as modules of the network.
-- **Such a `forward`, a stage or a registration engine of your own** is Python, which a browser does not run. The export
-  does not look at the stages: the page names the one it cannot run. Each takes a WebAssembly module (`--extension`),
-  which KonfAI's maintainers write for now: bring the Python app, and name those classes in the report. Before that,
-  look again for a stage of KonfAI that is exact.
+- **A stage or a registration engine of your own** is Python, which a browser does not run, and so is the `forward` that
+  calls the networks of `graphs`, once they are exported. The export does not look at the stages: the page names the one
+  it cannot run. Each takes a WebAssembly module (`--extension`), which KonfAI's maintainers write for now: bring the
+  Python app, and name those classes in the report. Before that, look again for a stage of KonfAI that is exact.
 
 Try the bundled folder before publishing it: serve [references/try.html](references/try.html) on `localhost`
 (`python -m http.server`), open it in Chrome 137 or later, choose the folder, run the case, save the output from its
