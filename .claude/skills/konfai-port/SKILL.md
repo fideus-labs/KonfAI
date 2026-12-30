@@ -114,12 +114,13 @@ is refused.
 
 - **The modules your network holds are exported**, those you wrote in `model.py` too, whatever their `forward` does in
   torch. When every step around the network is one of KonfAI's stages, there is nothing more to do.
-- **The model calls its networks itself** (one a click, a detector then its classifier), in a `forward` of the `Network`
-  class: name them in `graphs` (`docs/source/reference/components/models.md`, "Sub-networks").
-- **A stage, a registration engine or a `forward` of the `Network` class of your own** is Python, which a browser does
-  not run. The export does not look at the stages: the page names the one it cannot run. It takes a WebAssembly module
-  (`--extension`), which KonfAI's maintainers write for now: bring the Python app, and name those classes in the report.
-  Before that, look again for a stage of KonfAI that is exact.
+- **A `forward` of the `Network` class of your own** (it calls one network a click, a detector then its classifier) is
+  refused: name the networks it calls in `graphs` (`docs/source/reference/components/models.md`, "Sub-networks"), or
+  write its steps as modules of the network.
+- **Such a `forward`, a stage or a registration engine of your own** is Python, which a browser does not run. The export
+  does not look at the stages: the page names the one it cannot run. Each takes a WebAssembly module (`--extension`),
+  which KonfAI's maintainers write for now: bring the Python app, and name those classes in the report. Before that,
+  look again for a stage of KonfAI that is exact.
 
 Try the bundled folder before publishing it: serve [references/try.html](references/try.html) on `localhost`
 (`python -m http.server`), open it in Chrome 137 or later, choose the folder, run the case, save the output from its
