@@ -132,7 +132,8 @@ version, checked decision by decision. Per window: in the network; per case: `fi
   Training-only aux heads dropped. A method that cannot be fine-tuned has no `Config.yml`. The optimizer is one of
   `torch.optim`: say in the report which one replaces another (MONAI's Novograd).
 - `app.json`: terminology, volume types, `"models"`, `"tta"`, SPDX licence, a description saying what runs and what
-  is left out.
+  is left out. The apps of one family share the `display_name` up to its parenthesis, which tells them apart
+  (`TotalSegmentator (total_3mm), KonfAI port`): the site shows them under one name.
 - Test-time copies: konfai-apps runs none unless told (`--tta N`, the count of the first augmentation group). When the
   authors' default mirrors the case, say the count in the app's description, and compare at that count. Copies they draw
   at random (noise) cannot be the same: compare without copies on both sides first, then theirs with the mirrors alone
