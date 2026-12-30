@@ -529,7 +529,7 @@ var appsOf = function (model) { // the apps of a repository, each from its app.j
       var app = { ref: model.id + ":" + name, name: name, title: method, pick: pick.replace(/[_-]/g, " "), blurb: !gathered && String(card.short_description || "").slice(0, 130), said: said, licensed: model.files.includes(name + "/LICENSE"), license: ((model.tags || []).find(function (t) { return t.startsWith("license:"); }) || "").slice(8), trains: model.files.includes(name + "/Config.yml"), tunes: model.files.includes(name + "/model.train.onnx"), browser: OURS.test(model.id) && (!!said.edge || model.files.includes(name + "/manifest.json")), task: /^(segmentation|synthesis|registration)$/.test(said.task) ? said.task : "app", line: sentence(said.short_description), reads: pair ? [] : reads,
         presets: presets,
         preview: own("preview"), input: own("preview_input"), offers: ["evaluation"].concat(pair && presets.length < 2 ? [] : "uncertainty").filter(function (part) { return pair && part === "evaluation" && String(said.dimensions) !== "2" || model.files.some(function (f) { return f.toLowerCase().startsWith((name + "/" + part).toLowerCase()) && /\.yml$/.test(f); }); }), names: pair ? ["After", "Before"] : [first(said.outputs), first(said.inputs)] };
-      app.about = " " + plain([app.ref, app.title, app.task, pair ? "align two scans" : "", said.protocols ? "click box prompt interactive" : "", /nucle|\bcell|H&E|fluoresc/i.test(app.line) ? "microscopy histology cells" : "", app.line, app.blurb, reads.join(" ")].join(" "));
+      app.about = " " + plain([app.ref, app.title, app.task, pair ? "align two scans" : "", said.protocols ? "click box prompt interactive" : "", /nucle|\bcell|H&E|fluoresc/i.test(app.line) ? "microscopy histology cells" : "", app.line, app.blurb, slots, reads.join(" ")].join(" "));
       app.words = app.about + " " + plain([].concat(Object.keys(said.presets || {}), Object.values(said.terminology || {}).map(function (t) { return t.name; })).join(" "));
       return app;
     }).catch(function () {}); // an app.json that does not load leaves its app out
@@ -564,7 +564,11 @@ var cards = function (whose) { // the methods, each with its apps: one method ma
 if (shelf) (function () {
   var racks = shelf.querySelectorAll(".apps"), have = shelf.querySelector(".have"), find = document.getElementById("find"), more = shelf.querySelector(".more"), said = shelf.querySelector("[role=status]"), tiles = [], task = "", words = [], whole = false;
   var fits = function (app) { return (!task || (task === "favorites" ? app.starred : task === "clicks" ? app.said.protocols : task === "microscopy" ? app.about.includes(" microscopy") : app.task === task)) && words.every(function (w) { return app.words.includes(w.length < 4 ? " " + w : w); }); }; // a short word starts one: "CT" is not in "structures"
-  var tells = function (tile) { return tile.card.some(function (app) { return words.every(function (w) { return app.about.includes(w.length < 4 ? " " + w : w); }); }); };
+  var tells = function (tile) { // its name first, then what it is about
+    var typed = plain(find.value).trim();
+    return typed && tile.card.some(function (app) { return plain(app.title).startsWith(typed) || plain(app.name.replace(/[_-]/g, " ")).startsWith(typed); }) ? 2
+      : +tile.card.some(function (app) { return words.every(function (w) { return app.about.includes(w.length < 4 ? " " + w : w); }); });
+  };
   var tile = function (card) {
     var box = el("article", "app k-card " + HUES[card[0].task]), name = el("a", "", card[0].title), h = el("h3");
     h.append(name); box.append(draw(card[0]), h, el("p", "", card[0].blurb || card[0].line), star(function () { return card; })); box.card = card;
@@ -708,6 +712,7 @@ if (desk) (function () {
   };
   var terms = function () { // the app's own license when its folder holds one, else its repository's
     var by = q(".by"), code = String(app.said.source || ""); by.textContent = app.said.paper ? "By " + app.said.paper + " · " : ""; if (/^https:/.test(code)) { var link = el("a", "", "Their code ↗"); link.href = code; by.append(link, " · "); }
+    if (GATHERED.test(app.ref)) { var scores = el("a", "", "Its results on FidOpt ↗"); scores.href = "https://fidopt.io/#/method/" + app.ref.replace(/[/:]/g, "--"); by.append(scores, " · "); }
     var a = q(".terms > a"); a.href = HUB + app.ref.replace(":", app.licensed ? "/blob/main/" : "/tree/main/") + (app.licensed ? "/LICENSE" : ""); var own = String(app.said.license || (app.license === "other" ? "" : app.license));
     a.textContent = own ? "License: " + own.split(" AND ").map(function (part) { return part === "LicenseRef-no-license" ? "a part without a stated license" : part.replace("LicenseRef-", "").replace(/-(?=[a-z])/g, " "); }).join(" + ") : "Its license";
     q(".fed").textContent = /-NC|noncommercial/i.test(app.said.training_license) ? " · Trained on data for non-commercial use" : "";

@@ -129,7 +129,9 @@ The [Apps page](https://fideus-labs.github.io/KonfAI/apps.html) and KonfAI Studi
 repository. No app is written in them, so yours looks like the others as soon as it is published. The page lists the public
 repositories with `library_name: konfai` that hold an app it can read, without those marked `"legacy": true`, and shows
 yours under **From other authors**. To have it scored beside other methods,
-[propose it to FidOpt](https://fidopt.io/#/contribute).
+[propose it to FidOpt](https://fidopt.io/#/contribute). FidOpt asks for more than KonfAI does: `task`, `license`, `trained_on`
+and `training_license` in `app.json`, a `LICENSE` file, and how the app compares with the authors' code
+([its guide](https://docs.fidopt.io/add-method.html)).
 
 ```{figure} ../_static/apps/contract.webp
 :alt: The files of VBoussot/ImpactSynth beside the app's window on the page. Numbers link each file or key to what it shows.
