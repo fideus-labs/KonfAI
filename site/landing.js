@@ -480,7 +480,7 @@ var rich = function (from, to) { // an author's HTML, built again: its words, th
   from.childNodes.forEach(function (n) {
     if (n.nodeType === 3) return to.append(n.data);
     if (n.nodeType !== 1 || /^(SCRIPT|STYLE)$/i.test(n.tagName)) return;
-    var link = n.tagName === "A" && /^https:/.test(n.getAttribute("href")), kept = link || /^(B|STRONG|I|EM|CITE|CODE|BR|P|UL|OL|LI)$/.test(n.tagName) ? to.appendChild(el(n.tagName)) : to;
+    var link = n.tagName === "A" && /^https:/i.test(n.getAttribute("href")), kept = link || /^(B|STRONG|I|EM|CITE|CODE|BR|P|UL|OL|LI)$/.test(n.tagName) ? to.appendChild(el(n.tagName)) : to;
     if (link) { kept.href = n.getAttribute("href"); kept.target = "_blank"; kept.rel = "noopener"; }
     rich(n, kept);
   });
