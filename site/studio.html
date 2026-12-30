@@ -34,6 +34,7 @@
   <p>Point Studio at your images and say what you want. The assistant runs a published model, refines one or trains yours, and shows each step beside the conversation. The jobs run on the machine that hosts Studio. The messages and the tool results go to the language model you choose, which can be a local one.</p>
   <pre><code>pip install konfai-studio
 konfai-studio            # -> http://127.0.0.1:8730</code></pre>
+  <p>It needs Python and a language model: the Claude CLI you are logged in to, an API key, or a <a href="https://konfai.readthedocs.io/en/latest/usage/studio.html#connect-a-language-model">local model</a>. A training needs a graphics card.</p>
   <p class="open"><a class="k-btn fill" href="#open" id="open" data-studio="">Open my Studio</a><label>at <input id="studio-at" type="url" spellcheck="false" autocomplete="off"></label></p>
   <p id="studio-none" role="status" hidden>Nothing answered at this address. Start Studio with the two lines above, or <a href="http://127.0.0.1:8730/">go to the address</a> if it is running: a browser can keep this page from asking. No Studio yet? <a href="#try">Try the recorded one below</a>.</p>
 </section>
@@ -69,13 +70,13 @@ konfai-studio            # -> http://127.0.0.1:8730</code></pre>
 
 </main>
 <footer class="foot">
-  <div class="term"><i></i><i></i><i></i> konfai · <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="llms.txt">llms.txt</a></div>
+  <div class="term"><i></i><i></i><i></i> konfai · Fideus Labs · <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="edge.html#privacy">Research software, not a medical device</a> · <a href="llms.txt">llms.txt</a></div>
   <div class="cols">
     <div><img src="assets/konfai-logo.png" alt="KonfAI"><p>A declarative medical-imaging execution engine, its apps, its agents and its browser runtime.</p></div>
     <div><h2>Engine</h2><a href="https://konfai.readthedocs.io/en/latest/quickstart.html">Get started</a><a href="https://konfai.readthedocs.io/en/latest/config_guide/index.html">Configuration</a><a href="https://konfai.readthedocs.io/en/latest/overview.html#one-file-per-workflow">Workflows</a><a href="https://konfai.readthedocs.io/en/latest/reference/components/storage-backends.html">Datasets</a></div>
     <div><h2>Apps</h2><a href="apps.html">Published apps</a><a href="edge.html">KonfAI Edge</a><a href="https://huggingface.co/VBoussot">Hugging Face</a></div>
     <div><h2>Agents</h2><a href="https://konfai.readthedocs.io/en/latest/usage/mcp.html">MCP</a><a href="scout.html">Scout</a><a href="studio.html">Studio</a><a href="fidlab.html">FidLab</a></div>
-    <div><h2>About</h2><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Documentation</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a></div>
+    <div><h2>About</h2><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Documentation</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a><a href="edge.html#privacy">Privacy</a><a href="https://github.com/fideus-labs/KonfAI/issues">Contact</a></div>
   </div>
 </footer>
 <script type="module" src="landing.js"></script>

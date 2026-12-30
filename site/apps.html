@@ -38,7 +38,7 @@
 <section class="shelf" aria-label="The published apps">
   <div class="seek">
     <p class="find"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="find" type="search" placeholder="Search an organ, a scan, a method" aria-label="Search the apps" autocomplete="off"></p>
-    <p class="chips have" role="group" aria-label="Show"><button type="button" aria-pressed="true" data-task="">All</button><button type="button" aria-pressed="false" data-task="segmentation">Segmentation</button><button type="button" aria-pressed="false" data-task="registration">Registration</button><button type="button" aria-pressed="false" data-task="synthesis">Synthesis</button></p>
+    <p class="chips have" role="group" aria-label="Show"><button type="button" aria-pressed="true" data-task="">All</button><button type="button" aria-pressed="false" data-task="segmentation">Segmentation</button><button type="button" aria-pressed="false" data-task="registration">Registration</button><button type="button" aria-pressed="false" data-task="synthesis">Synthesis</button><button type="button" aria-pressed="false" data-task="clicks">By clicks</button><button type="button" aria-pressed="false" data-task="microscopy">Microscopy</button><button type="button" aria-pressed="false" data-task="favorites" hidden>★ Favorites</button></p>
   </div>
   <p role="status"></p>
   <div class="apps">
@@ -66,12 +66,12 @@
 <header class="who">
   <h2 id="named" tabindex="-1" autofocus></h2><select class="which" aria-label="Its model" hidden></select>
   <nav class="uses" aria-label="Task"><a href="#inference" data-task="inference">Inference</a><a href="#evaluation" data-task="evaluation" hidden>Evaluation</a><a href="#uncertainty" data-task="uncertainty" hidden>Uncertainty</a><a href="#training" data-task="training" hidden>Training</a></nav>
-  <p class="says"></p>
+  <p class="says"></p><a class="else" href="#run-elsewhere">Terminal, Python, 3D Slicer ↓</a>
   <form method="dialog"><button aria-label="Close">×</button></form>
 </header>
 <p class="wait" role="status"></p>
 <div class="desk" hidden>
-  <p class="needs" hidden>It runs in this page with Chrome or Edge 137 or later, on a computer. Elsewhere:</p>
+  <p class="needs" hidden>It runs in this page with a recent Chrome, Edge or Firefox, on a computer. Elsewhere:</p>
   <p class="weighs" role="status" hidden></p>
   <div class="as what" role="group" aria-label="What to score"><button type="button" data-alone="false">Run it, then score</button><button type="button" data-alone="true">Score a result I have</button></div>
   <div class="tools">
@@ -80,28 +80,31 @@
     <konfai-fine-tuning></konfai-fine-tuning>
   </div>
   <konfai-workflow data-title="Your own network"></konfai-workflow>
-  <konfai-app class="trained" data-title="Your own network" hidden></konfai-app>
+  <konfai-app class="trained" data-title="Your trained network" hidden></konfai-app>
+  <p class="keep" hidden><button type="button" class="k-btn ghost">Save it as an app</button> then, on any computer: <code>konfai-apps infer pelvis -i scan.mha -o output/</code> <a href="https://konfai.readthedocs.io/en/latest/usage/packaging-apps.html" target="_blank" rel="noopener">Publish it</a>, then <a href="https://fidopt.io/#/contribute" target="_blank" rel="noopener">compare it on FidOpt</a>.</p>
   <figure class="face"></figure>
   <details class="cmd">
     <summary>Run it elsewhere</summary>
-    <div class="as" role="group" aria-label="Where to run it"><button type="button" data-way="terminal">Terminal</button><button type="button" data-way="python">Python</button><button type="button" data-way="slicer">3D Slicer</button></div>
+    <div class="as" role="group" aria-label="Where to run it"><button type="button" data-way="terminal">Terminal</button><button type="button" data-way="python">Python</button><button type="button" data-way="slicer">3D Slicer</button><button type="button" data-way="page">Web page</button></div>
     <div class="as from" role="group" aria-label="What the training starts from"><button type="button" data-from="weights">From its weights</button><button type="button" data-from="scratch">From scratch</button></div>
     <pre aria-live="polite"><code></code></pre>
-    <p class="to" data-for="slicer">An extension runs it in 3D Slicer, beside your images. <a href="https://github.com/vboussot/SlicerKonfAI">Get the extension ↗</a></p>
+    <p class="to" data-for="slicer">In 3D Slicer 5.10 or later, open the Extensions Manager and install PyTorch and <b>KonfAI</b>. <a href="https://github.com/vboussot/SlicerKonfAI">Its first steps ↗</a></p>
+    <p class="more" data-for="files">Many images: give their folder, <code>-i scans/</code>, for one result each. An app whose files you changed: <code class="get"></code>, put your files in it, then run <code class="put"></code> in place of <code class="was"></code>.</p>
     <a class="hub" href="https://huggingface.co/models?library=konfai">Its files on Hugging Face ↗</a>
   </details>
+  <p class="terms" hidden><span class="by"></span><a href="https://huggingface.co/models?library=konfai">Its license</a><span class="fed"></span> · Research software, not a medical device. <a href="edge.html#privacy">Privacy</a></p>
 </div>
 </dialog>
 
 </main>
 <footer class="foot">
-  <div class="term"><i></i><i></i><i></i> konfai · <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="llms.txt">llms.txt</a></div>
+  <div class="term"><i></i><i></i><i></i> konfai · Fideus Labs · <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="edge.html#privacy">Research software, not a medical device</a> · <a href="llms.txt">llms.txt</a></div>
   <div class="cols">
     <div><img src="assets/konfai-logo.png" alt="KonfAI"><p>A declarative medical-imaging execution engine, its apps, its agents and its browser runtime.</p></div>
     <div><h2>Engine</h2><a href="https://konfai.readthedocs.io/en/latest/quickstart.html">Get started</a><a href="https://konfai.readthedocs.io/en/latest/config_guide/index.html">Configuration</a><a href="https://konfai.readthedocs.io/en/latest/overview.html#one-file-per-workflow">Workflows</a><a href="https://konfai.readthedocs.io/en/latest/reference/components/storage-backends.html">Datasets</a></div>
     <div><h2>Apps</h2><a href="apps.html">Published apps</a><a href="edge.html">KonfAI Edge</a><a href="https://huggingface.co/VBoussot">Hugging Face</a></div>
     <div><h2>Agents</h2><a href="https://konfai.readthedocs.io/en/latest/usage/mcp.html">MCP</a><a href="scout.html">Scout</a><a href="studio.html">Studio</a><a href="fidlab.html">FidLab</a></div>
-    <div><h2>About</h2><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Documentation</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a></div>
+    <div><h2>About</h2><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Documentation</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a><a href="edge.html#privacy">Privacy</a><a href="https://github.com/fideus-labs/KonfAI/issues">Contact</a></div>
   </div>
 </footer>
 <script type="module" src="landing.js"></script>

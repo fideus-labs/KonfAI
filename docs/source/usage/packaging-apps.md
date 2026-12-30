@@ -4,6 +4,9 @@ This guide packages the quickstart model as an app, checks it, publishes it on
 Hugging Face and fine-tunes it. An app holds the configuration, checkpoints and any
 custom code needed to run a workflow.
 
+Already have a network and its weights, outside KonfAI? Read {doc}`adopting-konfai` first: it names your
+class in the configuration, loads your weights, or runs the code you have.
+
 Install `konfai-apps` as described in {doc}`apps`. Start with the completed
 {doc}`CPU quickstart <../quickstart>` and stay in its `konfai-first-run` directory.
 
@@ -123,7 +126,12 @@ and `--force-update` fetches it again over an earlier download.
 ## How it appears
 
 The [Apps page](https://fideus-labs.github.io/KonfAI/apps.html) and KonfAI Studio draw a card from the files of the
-repository. No app is written in them, so yours looks like the others as soon as it is published.
+repository. No app is written in them, so yours looks like the others as soon as it is published. The page lists the public
+repositories with `library_name: konfai` that hold an app it can read, without those marked `"legacy": true`, and shows
+yours under **From other authors**. To have it scored beside other methods,
+[propose it to FidOpt](https://fidopt.io/#/contribute). FidOpt asks for more than KonfAI does: `task`, `license`, `trained_on`
+and `training_license` in `app.json`, a `LICENSE` file, and how the app compares with the authors' code
+([its guide](https://docs.fidopt.io/add-method.html)).
 
 ```{figure} ../_static/apps/contract.webp
 :alt: The files of VBoussot/ImpactSynth beside the app's window on the page. Numbers link each file or key to what it shows.

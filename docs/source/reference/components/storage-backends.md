@@ -162,6 +162,8 @@ volume, origin, spacing, direction = read_dicom_series("path/to/study", series_u
 - A folder with several series needs `series_uid`; without it, the error lists the available ones.
 - Colour slices, mixed orientations and several slices at one position (cine, phases, echoes) are refused.
 
+KonfAI writes no DICOM SEG nor RT Structure Set. Open the label map in 3D Slicer to export one.
+
 `write_dicom_series` writes an uncompressed series: integers exactly, floats as 16-bit with a rescale. A
 left-handed volume reads back right-handed (flipped along z), with every world point at the same place.
 

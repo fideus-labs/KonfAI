@@ -31,9 +31,14 @@
 
 <section class="hero small">
   <h1>KonfAI Scout</h1>
-  <p class="open"><a class="k-btn fill" href="studio.html#open" data-studio="?app=scout">Open my Scout</a></p>
-  <p>A score says how good a result is. Scout says where it is wrong, and why. It goes through a segmentation, a registration or a synthesis slice by slice, the way you would, and measures what looks off. It keeps apart what it suspects and what a measurement confirms.</p>
+  <p class="open"><a class="k-btn fill" href="studio.html#open" data-studio="?app=scout">Open Scout in my Studio</a></p>
+  <p>A score says how good a result is. Scout says where it is wrong, and why. It goes through a segmentation, a registration or a synthesis slice by slice, the way you would, and measures what looks off. It keeps apart what it suspects and what a measurement confirms. The views go to the model you choose: a local one keeps them on your computer, a cloud one takes them only once you allow it.</p>
   <p>Give it the image and the result. A reference is optional: with one, Scout can confirm an error by a measurement.</p>
+  <pre><code>pip install "konfai-scout[claude-code]"
+konfai-scout inspect --task segmentation --name case01 \
+    --input image=ct.nii.gz --input prediction=seg.nii.gz --labels 1=kidney \
+    --out reports/case01 --provider claude-code --allow-cloud-images</code></pre>
+  <p>It needs Python and a language model that sees images: the Claude CLI you are logged in to, as here, an API key, or <a href="https://konfai.readthedocs.io/en/latest/usage/scout.html">a local one</a>.</p>
 </section>
 
 <section id="try" aria-labelledby="try-t">
@@ -55,13 +60,13 @@
 
 </main>
 <footer class="foot">
-  <div class="term"><i></i><i></i><i></i> konfai · <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="llms.txt">llms.txt</a></div>
+  <div class="term"><i></i><i></i><i></i> konfai · Fideus Labs · <a href="https://github.com/fideus-labs/KonfAI/blob/main/LICENSE">Apache-2.0</a> · <a href="edge.html#privacy">Research software, not a medical device</a> · <a href="llms.txt">llms.txt</a></div>
   <div class="cols">
     <div><img src="assets/konfai-logo.png" alt="KonfAI"><p>A declarative medical-imaging execution engine, its apps, its agents and its browser runtime.</p></div>
     <div><h2>Engine</h2><a href="https://konfai.readthedocs.io/en/latest/quickstart.html">Get started</a><a href="https://konfai.readthedocs.io/en/latest/config_guide/index.html">Configuration</a><a href="https://konfai.readthedocs.io/en/latest/overview.html#one-file-per-workflow">Workflows</a><a href="https://konfai.readthedocs.io/en/latest/reference/components/storage-backends.html">Datasets</a></div>
     <div><h2>Apps</h2><a href="apps.html">Published apps</a><a href="edge.html">KonfAI Edge</a><a href="https://huggingface.co/VBoussot">Hugging Face</a></div>
     <div><h2>Agents</h2><a href="https://konfai.readthedocs.io/en/latest/usage/mcp.html">MCP</a><a href="scout.html">Scout</a><a href="studio.html">Studio</a><a href="fidlab.html">FidLab</a></div>
-    <div><h2>About</h2><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Documentation</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a></div>
+    <div><h2>About</h2><a href="https://github.com/fideus-labs/KonfAI">GitHub</a><a href="https://konfai.readthedocs.io/en/latest/">Documentation</a><a href="https://www.arxiv.org/abs/2508.09823">Paper</a><a href="https://fidopt.io/">FidOpt</a><a href="edge.html#privacy">Privacy</a><a href="https://github.com/fideus-labs/KonfAI/issues">Contact</a></div>
   </div>
 </footer>
 <script type="module" src="landing.js"></script>

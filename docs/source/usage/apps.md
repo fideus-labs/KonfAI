@@ -128,8 +128,10 @@ A remote run uploads the inputs, streams logs and downloads the result. Install
 `"konfai-apps[server]"` on the server and follow the {doc}`server reference <../reference/app-server-api>`
 for its app allowlist, authentication and deployment.
 
-[SlicerKonfAI](https://github.com/vboussot/SlicerKonfAI) runs apps from 3D Slicer,
-locally or on a server, and loads their outputs into the scene.
+In 3D Slicer 5.10 or later, open the Extensions Manager and install **PyTorch** and
+**KonfAI** ([SlicerKonfAI](https://github.com/vboussot/SlicerKonfAI)), or **ImpactReg**
+([SlicerImpactReg](https://github.com/vboussot/SlicerImpactReg)) for a registration. They run
+apps locally or on a server and load the outputs into the scene.
 
 ## The ecosystem around an app
 

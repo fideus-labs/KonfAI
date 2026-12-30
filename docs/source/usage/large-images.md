@@ -110,6 +110,8 @@ Under `TRANSFORM`, peak memory follows `memory_budget`, not the volume:
 `python benchmarks/bench_streaming.py --gib 16 --budget 1` reports the peak of a 16 GiB volume under a 1 GiB
 budget ([Reproducing the numbers](#reproducing-the-numbers)).
 
+### Faster than the original tools
+
 Streaming also makes published models faster and lighter. Same weights, same GPU, against the original tools, on one
 CT of 512 × 512 × 325 pixels (KonfAI 1.9.2, December 2026):
 
