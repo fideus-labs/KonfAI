@@ -474,9 +474,20 @@ var HUB = "https://huggingface.co/", quiet = { referrerPolicy: "no-referrer" }, 
 // An app of ours runs in the browser when its folder holds the manifest konfai-apps bundle --onnx writes beside the
 // graph, or when its app.json says "edge": a registration KonfAI Edge computes with no graph.
 var answer = function (r) { if (!r.ok) throw r.status; return r.json(); };
-var el = function (name, cls, text) { var e = document.createElement(name); if (cls) e.className = cls; if (text) e.textContent = text; return e; }; // what an author wrote only ever enters as text
+var el = function (name, cls, text) { var e = document.createElement(name); if (cls) e.className = cls; if (text) e.textContent = text; return e; }; // what an author wrote only ever enters as text, or by `rich`
+var parsed = function (html) { return new DOMParser().parseFromString(typeof html === "string" ? html : "", "text/html").body; };
+var rich = function (from, to) { // an author's HTML, built again: its words, their bold, italics, code and lines, its https links. No other tag nor attribute enters
+  from.childNodes.forEach(function (n) {
+    if (n.nodeType === 3) return to.append(n.data);
+    if (n.nodeType !== 1 || /^(SCRIPT|STYLE)$/i.test(n.tagName)) return;
+    var link = n.tagName === "A" && /^https:/.test(n.getAttribute("href")), kept = link || /^(B|STRONG|I|EM|CITE|CODE|BR|P|UL|OL|LI)$/.test(n.tagName) ? to.appendChild(el(n.tagName)) : to;
+    if (link) { kept.href = n.getAttribute("href"); kept.target = "_blank"; kept.rel = "noopener"; }
+    rich(n, kept);
+  });
+  return to;
+};
 var sentence = function (html) { // the first one of a description, which may hold HTML
-  var said = new DOMParser().parseFromString((typeof html === "string" ? html : "").replace(/<br\s*\/?>/g, " "), "text/html").body.textContent.replace(/\s+/g, " ").trim();
+  var said = parsed(typeof html === "string" ? html.replace(/<br\s*\/?>/g, " ") : "").textContent.replace(/\s+/g, " ").trim();
   return (said.match(/^.{12,130}?\.(?= |$)/) || [said.length > 130 ? said.slice(0, 129) + "…" : said])[0];
 };
 var SCANS = { CT: /\bCT\b/i, CBCT: /\bCBCT\b/i, MR: /\bMRI?\b/i, PET: /\bPET\b/i, ultrasound: /ultrasound/i, "X-ray": /\bx-?ray|radiograph/i, microscopy: /microscop|histolog|fluorescen|H&E/i, photograph: /photograph|fundus|dermoscop|\w+oscopy frame/i }; // as an input's name says them
@@ -738,8 +749,12 @@ if (desk) (function () {
     app.preset = known(app, e.detail.preset); tools.dataset.at = full(); history.replaceState(history.state, "", address(app, task)); show();
   });
   var fav = star(function () { return app && app !== OWN ? [app].concat(card) : []; }); which.after(fav);
+  var longer = function (said) { // the app's description, folded under its sentence
+    var fold = q(".longer"), whole = rich(parsed(said && said.description), document.createDocumentFragment());
+    if (!said) fold.open = false; fold.hidden = !whole.textContent.trim() || whole.textContent === said.short_description; fold.lastElementChild.replaceChildren(whole);
+  };
   var put = function (next) { // an app: its name, its picture
-    app = next; fav.hidden = app === OWN; if (app !== OWN) fav.say(); from = "weights"; if (app !== OWN) take(app.ref); alone = Boolean(kept(score) && !kept(page)); desk.className = HUES[app.task]; q("h2").textContent = app.title; q(".says").textContent = app.said && app.said.short_description || app.line; q(".wait").hidden = true; q(".desk").hidden = false;
+    app = next; fav.hidden = app === OWN; if (app !== OWN) fav.say(); from = "weights"; if (app !== OWN) take(app.ref); alone = Boolean(kept(score) && !kept(page)); desk.className = HUES[app.task]; q("h2").textContent = app.title; q(".says").textContent = app.said && app.said.short_description || app.line; longer(app.said); q(".wait").hidden = true; q(".desk").hidden = false;
     which.hidden = card.length < 2; which.replaceChildren(...card.map(function (one) { return new Option(one.pick, one.ref, false, one === app); }));
     if (app !== OWN) { q(".face").replaceChildren(draw(app.preview ? app : card.filter(function (one) { return one.preview; })[0] || app)); q(".hub").href = HUB + app.ref.replace(":", "/tree/main/"); }
     q(".hub").hidden = q(".terms").hidden = app === OWN; if (app !== OWN) terms(); show();
@@ -761,7 +776,7 @@ if (desk) (function () {
     if (!desk.open) desk.showModal();
     if (!ref) { card = []; return put(OWN); }
     if (app && app.ref === ref) { if (!page.running) app.preset = known(app, preset); return show(); }
-    app = null; card = []; q("h2").textContent = ref.split(":").pop(); q(".says").textContent = ""; q(".wait").textContent = "Reading the app on Hugging Face…"; q(".wait").hidden = false; q(".desk").hidden = which.hidden = fav.hidden = true; uses.querySelectorAll("a").forEach(function (a) { a.hidden = true; });
+    app = null; card = []; q("h2").textContent = ref.split(":").pop(); q(".says").textContent = ""; longer(); q(".wait").textContent = "Reading the app on Hugging Face…"; q(".wait").hidden = false; q(".desk").hidden = which.hidden = fav.hidden = true; uses.querySelectorAll("a").forEach(function (a) { a.hidden = true; });
     find(ref);
   };
   var parts = function () { return [...desk.querySelectorAll("konfai-app, konfai-evaluation, konfai-fine-tuning, konfai-workflow")]; };
