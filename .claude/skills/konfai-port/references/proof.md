@@ -8,6 +8,7 @@
 - On the cases the app is compared on, in the units the method expects, with the authors' own command and defaults.
 - Twice, to know its spread. A GPU run, dropout, a random sampling or a parallel sum can each change the result.
 - Give it the memory it wants: an original often holds the whole case several times over.
+- Their downloader no longer answers: fetch the weights by hash and replace, at run time, the function that looks for them.
 - A patch to their code does not reach worker processes they start: put it in a `sitecustomize.py` on `PYTHONPATH`.
 
 ## Compare

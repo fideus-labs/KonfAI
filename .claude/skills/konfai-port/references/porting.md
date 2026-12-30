@@ -8,6 +8,10 @@
   LPS = `Canonical` + `Flip` 1, 2. nnU-Net, TotalSegmentator (`as_closest_canonical`) and MONAI's `Orientation`
   permute and flip, never resample: use `Canonical(resample: false)`; plain `Canonical` resamples a tilted CT (6.4 %
   apart). Compare one tilted case (a straight one with a rotated header will do).
+- **No orientation step at all**: a tool that reads the array and never its header takes it as it is stored, so the
+  order its training images were stored in is part of the method. Read it in the authors' example and in the images
+  they trained on, and state it (`Canonical(resample: false, orientation: RAS)`). On a case stored another way their
+  tool's own result changes: turn the case to that order before you run it.
 - **Grid rule** (voxel count and where voxel 0 lands):
   - MONAI: voxel 0's centre kept, `round((n-1) s/s' + 1)`.
   - scipy zoom (TotalSegmentator): corners aligned, `round(n s/s')`, and a float64 cast before it when the authors'
@@ -53,6 +57,9 @@
 - `UnNormalize` takes ints only. `Standardize` defaults to `inverse: true`: an input's ZScore needs `{inverse: false}`.
 - `Mask` names the source group on disk (`Volume_1`).
 - Every group read with the input's windows (a mask too) needs the input's shape-changing stages.
+- `Resample grid: faces` is nnU-Net's rule whole: an axis over three times coarser than the finest is taken apart, nearest
+  between its slices. When the authors interpolate thick slices in 3D, KonfAI's default grid does, with the same outer
+  faces but `floor(n s/s')` voxels: hold that count to theirs.
 - Easy to miss among the built-ins: `Resample grid: faces|zoom|centers`, `interpolation:
   bspline|nearest_even`, `inverse_interpolation`, `antialias: triangle|gaussian`; `Canonical(resample: false)`;
   `Crop source, labels, margin_mm, fill`; app.json `"needs"`. Prefer them to a custom stage.
@@ -126,8 +133,10 @@ version, checked decision by decision. Per window: in the network; per case: `fi
   `torch.optim`: say in the report which one replaces another (MONAI's Novograd).
 - `app.json`: terminology, volume types, `"models"`, `"tta"`, SPDX licence, a description saying what runs and what
   is left out.
-- Test-time copies: konfai-apps runs none unless told (`--tta N`). When the authors' default mirrors the case, say the
-  count in the app's description, and compare at that count.
+- Test-time copies: konfai-apps runs none unless told (`--tta N`, the count of the first augmentation group). When the
+  authors' default mirrors the case, say the count in the app's description, and compare at that count. Copies they draw
+  at random (noise) cannot be the same: compare without copies on both sides first, then theirs with the mirrors alone
+  against theirs in full, and leave the noise out when it changes no more than their second run does; say it.
 
 ## When KonfAI has no stage for a step
 
