@@ -100,7 +100,14 @@ class _NamedHead(torch.nn.Module):
     """
 
     def __init__(self, net: torch.nn.Module, heads: list[str]) -> None:
+        from konfai.network.network import Network
+
         super().__init__()
+        if isinstance(net, Network) and type(net).forward is not Network.forward:
+            raise PredictorError(
+                f"{type(net).__name__} has a forward of its own, which its graph would leave out.",
+                "Name the sub-networks it calls in Model.graphs, or write it as modules of the network.",
+            )
         self.net = _routed(net)
         self.heads = heads
 

@@ -23,6 +23,7 @@ optional ``Model.py`` / ``requirements.txt``) and validates the metadata. With `
 
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import json
 import os
@@ -329,14 +330,18 @@ def assemble_bundle(
                 else:
                     shutil.copy(staged, target)
         # The graphs an earlier export wrote stay KonfAI Edge's own while the bundle holds them, and leave it with the
-        # weights they were exported from, which they read in the checkpoint's file.
+        # weights they were exported from, which they read in the checkpoint's file, or with the code of the network.
         stated = set(metadata.pop("portable_assets", []))
         graphs = exported_graphs(bundle)
         written = {"manifest.json", *graphs} if graphs else set()
         portable = written.union(held.get("portable_assets", []))
         kept = {name for name in portable | stated if (bundle / name).is_file()} - files.keys()
         kept.difference_update(held.get("support_files", []))
-        if graphs and not all(_same_weights(staging / name, bundle / name) for name in held.get("models", [])):
+        code = [name for name in files if name.endswith(".py")]
+        if graphs and not (
+            all(_same_weights(staging / name, bundle / name) for name in held.get("models", []))
+            and filecmp.cmpfiles(staging, bundle, code, shallow=False)[0] == code
+        ):
             kept -= written
         dropped = portable - kept
         dropped.update(str(name) for key in ("models", "support_files") for name in held.get(key, []))
@@ -888,7 +893,7 @@ def run_bundle_cli(args: dict[str, Any]) -> None:
     if "artifact" in report:
         print(f"[KonfAI-Apps] Model graph exported: {bundle / report['artifact']}")
     elif graphs and not exported_graphs(bundle):
-        print("[KonfAI-Apps] The graph of the earlier weights is removed: --onnx exports the model's again.")
+        print("[KonfAI-Apps] The graph of the earlier weights or code is removed: --onnx exports the model's again.")
     if "checked" in report:
         names = ", ".join(dict.fromkeys(report["checked"] or [])) or "no class of the app"
         print(

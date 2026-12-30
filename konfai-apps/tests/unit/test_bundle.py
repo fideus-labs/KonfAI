@@ -881,6 +881,37 @@ def test_an_app_packaged_again_replaces_the_graphs_of_its_last_export(tmp_path, 
         assert ("portable_assets" in json.loads((bundle / "app.json").read_text())) == bool(graphs)
 
 
+def test_a_graph_leaves_with_the_code_it_was_exported_from(tmp_path, monkeypatch):
+    # Kept beside another model.py, it would run the former network in the browser, and nothing would say so.
+    from konfai_apps.bundle import export_graph_into_bundle
+
+    root = _support_workspace(tmp_path)
+    (root / "Prediction.yml").write_text(json.dumps({"Predictor": {"Model": {"classpath": "Probe"}}}))
+    save_weights({"Model": {"Net": {"weight": torch.zeros(1)}}, "epoch": 3}, root / "a.safetensors")
+    _stub_export(monkeypatch)
+
+    def export(update):
+        export_graph_into_bundle(update, checkpoints=["a.safetensors"], patch_size=[4, 4], in_channels=1)
+
+    for code, finish, graphs in (
+        ("a = 1", export, ["model.onnx"]),
+        ("a = 1", None, ["model.onnx"]),
+        ("a = 2", None, []),
+    ):
+        (root / "model.py").write_text(code)
+        bundle = assemble_bundle(
+            "Seg",
+            tmp_path / "out",
+            root / "app.json",
+            configs=[root / "Prediction.yml"],
+            checkpoints=[root / "a.safetensors"],
+            support_files={"model.py": "model.py"},
+            support_root=root,
+            finish=finish,
+        )
+        assert sorted(path.name for path in bundle.glob("*.onnx")) == graphs
+
+
 @pytest.mark.parametrize("named", ["./Dataset/:mha", "default|./Dataset:mha", None])
 def test_the_graphs_of_sub_networks_are_called_on_the_cases_of_the_folder_the_command_runs_in(
     tmp_path, monkeypatch, named

@@ -122,7 +122,8 @@ version, checked decision by decision. Per window: in the network; per case: `fi
   `"inputs_evaluations"` in app.json.
 - `Uncertainty.yml` only with copies; fails on 2D today.
 - `Config.yml`: groups `Volume_0`, `Reference_0`. nnU-Net: CE + Dice, SGD Nesterov 0.99, wd 3e-5, Poly 1e-2 / 0.9.
-  Training-only aux heads dropped. A method that cannot be fine-tuned has no `Config.yml`.
+  Training-only aux heads dropped. A method that cannot be fine-tuned has no `Config.yml`. The optimizer is one of
+  `torch.optim`: say in the report which one replaces another (MONAI's Novograd).
 - `app.json`: terminology, volume types, `"models"`, `"tta"`, SPDX licence, a description saying what runs and what
   is left out.
 - Test-time copies: konfai-apps runs none unless told (`--tta N`). When the authors' default mirrors the case, say the
