@@ -587,8 +587,11 @@ if (shelf) (function () {
     racks[1].parentNode.hidden = !racks[1].querySelector(".app:not(.off)");
     said.textContent = !tiles.length || !task && !words.length ? "" : left ? left + (left > 1 ? " apps" : " app") : "No app matches" + (task ? " in this group: try All." : ". Try an organ, a scan or a method.");
   };
+  var order = function () { // the app named, those about it, then those that also find it
+    racks.forEach(function (rack) { rack.append(...tiles.filter(function (tile) { return tile.parentNode === rack; }).sort(function (a, b) { return tells(b) - tells(a); })); });
+  };
   var fill = function (rack, whose) { return cards(whose).then(function (found) { // the favorites first
-    found = found.sort(function (a, b) { return starred(b) - starred(a); }).map(tile); rack.replaceChildren(...found); tiles = tiles.concat(found); sort(); }); };
+    found = found.sort(function (a, b) { return starred(b) - starred(a); }).map(tile); rack.replaceChildren(...found); tiles = tiles.concat(found); sort(); order(); }); };
   shelf.addEventListener("pointermove", function (e) { // on a card, the plane of light follows the pointer
     var viz = e.pointerType === "mouse" && e.target.closest(".app") && e.target.closest(".app").querySelector(".viz"), r = viz && viz.getBoundingClientRect();
     if (r) { viz.classList.add("held"); viz.style.setProperty("--x", Math.max(0, Math.min(100, 100 * (e.clientX - r.left) / r.width)) + "%"); }
@@ -600,9 +603,7 @@ if (shelf) (function () {
     task = chip.dataset.task; sort();
   });
   document.addEventListener("favorites", sort);
-  find.addEventListener("input", function () { words = plain(find.value).split(" ").map(function (w) { return { tooth: "teeth", foot: "feet" }[w] || stem(w); }).filter(Boolean); sort();
-    racks.forEach(function (rack) { rack.append(...tiles.filter(function (tile) { return tile.parentNode === rack; }).sort(function (a, b) { return tells(b) - tells(a); })); }); // the apps about it, then those that also find it
-  });
+  find.addEventListener("input", function () { words = plain(find.value).split(" ").map(function (w) { return { tooth: "teeth", foot: "feet" }[w] || stem(w); }).filter(Boolean); sort(); order(); });
   more.addEventListener("click", function () { whole = true; sort(); });
   fill(racks[0], ours).then(function () { return fill(racks[1], theirs); }).catch(function () {}).then(function () { if (!tiles.length) shelf.classList.add("down"); }); // the Hub does not answer: what came before stays
 })();
