@@ -493,7 +493,7 @@ var draw = function (app) { // the result under the plane of light. Past the pla
   return lit(viz);
 };
 var stem = function (word) { return word.replace(/^synth.*/, "synth").replace(/(.{4})(ies|ei|eus|ae)$/, "$1").replace(/(...)s$/, "$1"); }; // lungs finds lung, nuclei finds nucleus, synthetic finds synthesis
-var plain = function (text) { return text.toLowerCase().replace(/[^a-z0-9.]+/g, " ").replace(/\bmri\b/g, "mr").trim(); };
+var plain = function (text) { return text.toLowerCase().replace(/[^a-z0-9.]+/g, " ").replace(/\bmri\b/g, "mr").replace(/\btooth\b/g, "teeth").replace(/\bfoot\b/g, "feet").trim(); };
 var address = function (app, task) { return "apps.html?app=" + encodeURIComponent(app.ref).replace(/%2F/g, "/").replace(/%3A/g, ":") + (app.preset ? "&preset=" + encodeURIComponent(app.preset) : "") + "#" + task; };
 var FAVORITES = "konfai-favorites", favorites = function () { try { return JSON.parse(localStorage.getItem(FAVORITES)) || []; } catch (error) { return []; } }; // the apps the reader starred, by name, in this browser alone
 var starred = function (card) { var kept = favorites(); return card.some(function (app) { return kept.includes(app.ref); }); };
@@ -603,7 +603,7 @@ if (shelf) (function () {
     task = chip.dataset.task; sort();
   });
   document.addEventListener("favorites", sort);
-  find.addEventListener("input", function () { words = plain(find.value).split(" ").map(function (w) { return { tooth: "teeth", foot: "feet" }[w] || stem(w); }).filter(Boolean); sort(); order(); });
+  find.addEventListener("input", function () { words = plain(find.value).split(" ").map(stem).filter(Boolean); sort(); order(); });
   more.addEventListener("click", function () { whole = true; sort(); });
   fill(racks[0], ours).then(function () { return fill(racks[1], theirs); }).catch(function () {}).then(function () { if (!tiles.length) shelf.classList.add("down"); }); // the Hub does not answer: what came before stays
 })();
