@@ -5,7 +5,8 @@
 - Untouched, at the pin, in an environment of its own, outside KonfAI. When the original one no longer installs (an old
   Python, an old CUDA), make it with `uv venv -p <version>` and map the names that are gone at import time; never edit
   their files. `REPORT.md` says which versions ran.
-- On the cases the app is compared on, in the units the method expects, with the authors' own command and defaults.
+- On the cases the app is compared on, in the units the method expects, with the authors' own command: at its defaults
+  first, then at every setting the app offers ("Every setting").
 - Twice, to know its spread. A GPU run, dropout, a random sampling or a parallel sum can each change the result.
 - Give it the memory it wants: an original often holds the whole case several times over.
 - Their downloader no longer answers: fetch the weights by hash and replace, at run time, the function that looks for them.
@@ -29,6 +30,22 @@ otherwise measured as an image.
   - apart inside structures: a step differs. Find it;
   - an image 1e-4 apart: `full_precision_outputs` is missing, or TF32 is on for one side only.
 - Two runs of one port on a shared GPU can be 1e-5 apart: run them back to back before blaming a change.
+
+## Every setting
+
+The same result at the defaults does not say that the settings mean the same: a threshold can be `>` on one side and `>=`
+on the other, an overlap be rounded to another step, a preset leave a stage out. On one case where the method finds
+something:
+
+- every preset of the app, against the authors' tool with those settings;
+- every setting `konfai-apps show` lists that their tool has too, and `--patch-size` and `--tta` when it has theirs, moved
+  from its default on both sides: a number once on each side of its default, a choice at each of its values;
+- several moved together, with the copies on, for what only shows between them;
+- in the browser too: the page's result with one setting of each kind moved, against the port's.
+
+The move must change the authors' own result, or the comparison proves nothing: give that number beside the port's distance.
+A value their tool takes and the port cannot follow is refused by the app or named in the report, never answered with
+something else.
 
 ## Every feature runs
 
