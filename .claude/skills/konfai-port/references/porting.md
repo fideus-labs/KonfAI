@@ -138,6 +138,9 @@ version, checked decision by decision. Per window: in the network; per case: `fi
   authors' default mirrors the case, say the count in the app's description, and compare at that count. Copies they draw
   at random (noise) cannot be the same: compare without copies on both sides first, then theirs with the mirrors alone
   against theirs in full, and leave the noise out when it changes no more than their second run does; say it.
+  Count how often each copy enters their mean: a weight is written as more groups (`f_prob: [0, 0, 0]` is the image
+  itself). `Flip` takes the single mirrors of its axes, then their combinations: two axes and three copies add the
+  double mirror, which they may not run. Print the list before comparing.
 
 ## When KonfAI has no stage for a step
 
