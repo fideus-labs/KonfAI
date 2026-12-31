@@ -509,6 +509,10 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     raise vram.whole_image_out_of_memory(out_of_memory, device) from out_of_memory
                 elif self._vram_patch_template is None:
                     raise  # no free axis declared: not auto-patched
+                elif self.dataset.patch.mode == "whole":
+                    if device is None or self.size > 1:
+                        raise
+                    raise vram.whole_image_out_of_memory(out_of_memory, device) from out_of_memory
                 elif self.dataset.patch.mode == "resample":
                     refusal: torch.cuda.OutOfMemoryError = out_of_memory
                     if device is not None and self.size == 1:
@@ -589,7 +593,7 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         when the worst case holds more (cut into patches in ``tile`` mode, every case coarsened in ``resample`` mode),
         then rounded up to the model's valid input multiple (``_presize_free_axes``). True when the grids were re-cut."""
         patch, worst = self.dataset.patch, self.dataset.worst_case_shape()
-        budget = patch.voxel_budget(gpu) if patch is not None else None
+        budget = patch.voxel_budget(gpu) if patch is not None and patch.mode != "whole" else None
         if self._vram_patch_template is not None and worst is not None and budget:
             if patch.mode == "resample":
                 # A case taken whole holds its own grid, not the box around every case's: two images of a pair often

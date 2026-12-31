@@ -262,6 +262,7 @@ The references (an ensemble's landmarks, a segmentation it propagates) are stage
 | `--set NAME=VALUE` | Change a config value (repeatable). A name changes a model parameter (`--set iterations=300`), a nested one dotted from the model (`--set models.0.layers_mask=01`); a name from the config root is a full path (`--set Predictor.Dataset.batch_size=2`). The value is read as YAML. |
 | `--patch-size` | The inference patch size (one value for a cube). |
 | `--max-voxels N` | The pixels a pass holds before KonfAI resamples or tiles the image (`Patch.max_voxels`). Without it, KonfAI sizes it from the device. |
+| `--no-downsample` | Never run an image on a coarser grid to make it fit: the run stops where the memory runs out. An app that cuts its images into patches is not concerned. |
 | `--batch-size` | The batch size. Without it, the app decides (`batch_size: 0` measures it on the GPU). |
 | `--output-format [OUTPUT=]FORMAT` | Write every output in FORMAT (`mha`, `nii.gz`, `omezarr`, ...), or one output with `OUTPUT=FORMAT` (repeatable). It writes the outputs' `dataset_filename` for you. |
 | `--seed N` | The run's random seed (`manual_seed`). |

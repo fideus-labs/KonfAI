@@ -89,16 +89,16 @@ def main() -> None:
     run("PredictionOom.yml", "Predictions_oom", checkpoint)
     out_of_memory = SHAPES[:]
     SHAPES.clear()
-    predictor_loop._Predictor.run = original_run
-    record_shapes(out_of_memory=5)
-    refused = ""
-    try:
-        run("PredictionOneSize.yml", "Predictions_one_size", checkpoint)
-    except (KonfAIError, torch.cuda.OutOfMemoryError) as error:  # KonfAI's own under Linux's host memory limit
-        refused = str(error)
-    (root / "shapes.txt").write_text(
-        repr({"budget": budget, "oom": out_of_memory, "one_size": SHAPES, "refused": refused})
-    )
+    ended = {}
+    for name, config in (("one_size", "PredictionOneSize.yml"), ("whole", "PredictionWhole.yml")):
+        predictor_loop._Predictor.run = original_run
+        record_shapes(out_of_memory=5)
+        try:
+            run(config, f"Predictions_{name}", checkpoint)
+        except (KonfAIError, torch.cuda.OutOfMemoryError) as error:  # KonfAI's own under Linux's host memory limit
+            ended[name] = (SHAPES[:], str(error))
+        SHAPES.clear()
+    (root / "shapes.txt").write_text(repr({"budget": budget, "oom": out_of_memory, **ended}))
 
 
 if __name__ == "__main__":
@@ -116,6 +116,8 @@ def resample_experiment(tmp_path_factory: pytest.TempPathFactory) -> dict[str, P
     budget = replace_once(resample, "extend_slice: 0", "extend_slice: 0\n      max_voxels: 200")
     (experiment_dir / "PredictionBudget.yml").write_text(budget, encoding="utf-8")
     (experiment_dir / "PredictionOom.yml").write_text(resample, encoding="utf-8")
+    whole = replace_once(budget, "mode: resample", "mode: whole")
+    (experiment_dir / "PredictionWhole.yml").write_text(whole, encoding="utf-8")
     stage = "transforms:\n              Resample:\n                shape: [3, 16, 16]\n            patch_transforms"
     one_size = replace_once(resample, "transforms: None\n            patch_transforms", stage)
     (experiment_dir / "PredictionOneSize.yml").write_text(one_size, encoding="utf-8")
@@ -156,4 +158,11 @@ def test_the_case_runs_coarse_and_whole_and_comes_back_on_its_own_grid(resample_
 def test_a_chain_that_brings_every_case_to_one_size_ends_on_the_memory_error(resample_experiment) -> None:
     """Coarsening the case leaves what the network reads as large: another run would ask for as much, for ever."""
     shapes = eval((resample_experiment["dir"] / "shapes.txt").read_text())
-    assert len(shapes["one_size"]) == 1 and "forced OOM" in shapes["refused"]
+    attempts, refused = shapes["one_size"]
+    assert len(attempts) == 1 and "forced OOM" in refused
+
+
+def test_a_whole_case_is_never_coarsened_and_ends_on_the_memory_error(resample_experiment) -> None:
+    """``mode: whole``: the case stays on its own grid over the budget (200 voxels), and once memory runs out."""
+    attempts, refused = eval((resample_experiment["dir"] / "shapes.txt").read_text())["whole"]
+    assert attempts == [[[3, 16, 16]] * len(attempts[0])] and "forced OOM" in refused

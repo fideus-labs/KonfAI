@@ -277,10 +277,11 @@ class DatasetPatch(Patch):
     ``mode`` says what a prediction does with a case too large for memory along its free (``0``) axes: ``tile``
     cuts them into patches; ``resample`` never cuts, and runs the case whole on a grid coarsened just enough, its
     outputs resampled back onto the case's grid (linear, nearest for a label dtype; a displacement field keeps its
-    values). ``max_voxels`` is the most pixels a patch (``tile``) or a case's coarse grid (``resample``) holds,
-    sized before the run. Left unset, it is the tighter of what the GPU holds at ``vram_bytes_per_voxel`` and what the
-    rank's host budget holds at ``ram_bytes_per_voxel``, the peak costs per pixel the prediction declares
-    (``konfai.utils.vram.max_voxels``); with neither, only an out-of-memory makes either happen.
+    values); ``whole`` does neither, whatever the budget, and an out-of-memory ends the run. ``max_voxels`` is the most
+    pixels a patch (``tile``) or a case's coarse grid (``resample``) holds, sized before the run. Left unset, it is the
+    tighter of what the GPU holds at ``vram_bytes_per_voxel`` and what the rank's host budget holds at
+    ``ram_bytes_per_voxel``, the peak costs per pixel the prediction declares (``konfai.utils.vram.max_voxels``); with
+    neither, only an out-of-memory makes either happen.
 
     ``placement`` says where the patches of an axis sit, so a port reads the windows its source model was run on:
     ``pad`` (the default) every ``patch - overlap`` pixels, the last one cut at the volume's end and padded after it;
@@ -318,11 +319,11 @@ class DatasetPatch(Patch):
                 "Give one size per axis, the axis's own where patch_size fixes it: min_size: [1, 288, 288] with"
                 " patch_size: [1, 0, 0].",
             )
-        if mode not in ("tile", "resample"):
+        if mode not in ("tile", "resample", "whole"):
             raise ConfigError(
                 f"Patch has an unknown mode '{mode}'.",
-                "Use 'tile' to cut a case too large for memory into patches, or 'resample' to run it whole on a"
-                " coarser grid.",
+                "Use 'tile' to cut a case too large for memory into patches, 'resample' to run it whole on a"
+                " coarser grid, or 'whole' to stop there.",
             )
         if max_voxels is not None and max_voxels <= 0:
             raise ConfigError(f"Patch max_voxels must be positive, not {max_voxels}.", "Leave it unset for no cap.")

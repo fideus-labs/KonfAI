@@ -101,7 +101,7 @@ includes the batch KonfAI sizes itself, which depends on the free VRAM. See
 | `pad_value` | `null` | What pads a patch past the volume (after it under `placement: pad`, half before and half after otherwise). `null`: the data's minimum; `edge`: the volume's edge voxel. |
 | `placement` | `pad` | Where the patches of an axis sit. `pad`: every `patch - overlap` voxels, the last one cut at the volume's end and padded. `end`: the same step, the last one moved back to end on the last voxel. `spread`: the fewest patches that cover the axis at that step, spread evenly from its first voxel to its last. Under `end` and `spread` only an axis shorter than the patch is padded. |
 | `extend_slice` | `0` | 2.5-D: neighbouring slices added as channels (with `patch_size[0] == 1`). |
-| `mode` | `tile` | What happens to a case over `max_voxels`: `tile` cuts it into patches, `resample` runs it whole on a coarser grid and brings the output back onto the case's grid. |
+| `mode` | `tile` | What happens to a case over `max_voxels`: `tile` cuts it into patches, `resample` runs it whole on a coarser grid and brings the output back onto the case's grid, `whole` runs it as it is and stops where the memory runs out. |
 | `max_voxels` | `null` | The voxels a patch (`tile`) or a case's coarse grid (`resample`) holds. `null`: sized from the two costs below. |
 | `vram_bytes_per_voxel`, `ram_bytes_per_voxel` | `null` | What a voxel costs on the GPU and in RAM. With `max_voxels` unset, KonfAI sizes the pass to the tighter of the free GPU memory and the process's RAM budget. |
 
