@@ -6,14 +6,17 @@ Evaluation compares predictions with references. It is configured under the `Eva
 ```yaml
 Evaluator:
   metrics:
-    SEG:
+    PRED:                    # the group to evaluate
       targets_criterions:
-        SEG_PRED:
+        SEG:                 # its reference
           criterions_loader:
             Dice:
               labels: [1, 2, 3]
   Dataset:
-    ...
+    dataset_filenames: ["./Dataset:a:mha", "./Predictions/SEG_BASELINE/Dataset:i:mha"]
+    groups_src:
+      SEG: {groups_dest: {SEG: {transforms: None}}}
+      PRED: {groups_dest: {PRED: {transforms: None}}}
   train_name: SEG_BASELINE
 ```
 
