@@ -529,6 +529,7 @@ var weight = function (app) { // what the page downloads to run it: its graph an
     return files.reduce(function (sum, f) { return sum + (/\/model\.onnx(\.data)?$|\.safetensors$/.test(f.path) ? f.size : 0); }, 0);
   }).catch(function () { app.weight = null; return 0; });
 };
+var spoken = function (part) { return part.replace("LicenseRef-", "").replace(/-(?=[a-z])/g, " "); }; // a license's identifier, as words
 var licenses = function () { return licenses.asked = licenses.asked || fetch(HUB + "datasets/fideus-labs/fidopt/resolve/main/licenses.json", quiet).then(answer).then(function (list) { return list.licenses; }); }; // every license an app names, with the use it leaves
 var appsOf = function (model) { // the apps of a repository, each from its app.json, asked once
   var card = model.cardData || {}, title = String(card.title || model.id.split("/")[1]);
@@ -727,12 +728,12 @@ if (desk) (function () {
     var by = q(".by"), code = String(app.said.source || ""); by.textContent = app.said.paper ? "By " + app.said.paper + " · " : ""; if (/^https:/.test(code)) { var link = el("a", "", "Their code ↗"); link.href = code; by.append(link, " · "); }
     if (app.gathered) { var scores = el("a", "", "Its results on FidOpt ↗"); scores.href = "https://fidopt.io/#/method/" + app.ref.replace(/[/:]/g, "--"); by.append(scores, " · "); }
     var a = q(".terms > a"); a.href = HUB + app.ref.replace(":", app.licensed ? "/blob/main/" : "/tree/main/") + (app.licensed ? "/LICENSE" : ""); var own = String(app.said.license || (app.license === "other" ? "" : app.license));
-    a.textContent = own ? "License: " + own.split(" AND ").map(function (part) { return part === "LicenseRef-no-license" ? "a part without a stated license" : part.replace("LicenseRef-", "").replace(/-(?=[a-z])/g, " "); }).join(" + ") : "Its license"; q(".note").textContent = app.said.license_note ? ". " + String(app.said.license_note).replace(/\.$/, "") : "";
-    var fed = q(".fed"), now = app, data = String(app.said.training_license || "NONE").split(" AND "); fed.hidden = true;
-    licenses().then(function (known) { // the parts of its training data's license that do not leave any use, as FidOpt marks them
-      var closed = data.filter(function (part) { return !/^(NONE|NOASSERTION)$/.test(part) && (known[part] || {}).use !== "open"; });
-      if (now === app) { fed.hidden = !closed.length; fed.firstElementChild.title = closed.map(function (part) { return (known[part] || {}).name || part; }).join(", "); }
-    }).catch(function () {});
+    a.textContent = own ? "License: " + own.split(" AND ").map(function (part) { return part === "LicenseRef-no-license" ? "a part without a stated license" : spoken(part); }).join(" + ") : "Its license"; q(".note").textContent = app.said.license_note ? ". " + String(app.said.license_note).replace(/\.$/, "") : "";
+    var fed = q(".fed"), now = app, data = String(app.said.training_license || "NONE").split(" AND ").filter(function (part) { return !/^(NONE|NOASSERTION)$/.test(part); }); fed.hidden = true;
+    licenses().catch(function () { licenses.asked = null; }).then(function (known) { // the parts of its training data's license that do not leave any use, as FidOpt marks them; each by its name when the list cannot be read
+      var closed = data.filter(function (part) { return !known || (known[part] || {}).use !== "open"; }), says = fed.firstElementChild; if (now !== app) return;
+      fed.hidden = !closed.length; says.textContent = known ? "Trained on restricted data" : "Trained on data under " + closed.map(spoken).join(" + "); says.title = closed.map(function (part) { return ((known || {})[part] || {}).name || part; }).join(", ");
+    });
   };
   var finds = function () { // the structures it writes, before any run
     var names = Object.values(app.said && app.said.terminology || {}).map(function (t) { return String(t.name).replace(/_/g, " "); }), box = q(".finds");
