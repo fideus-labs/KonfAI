@@ -51,7 +51,7 @@ Then change these lines:
 | `dataset_filenames`<br>in the three files | `./Dataset:a:nii.gz` instead of `./Dataset:a:mha`, for NIfTI images |
 | `dataset_filenames`, second line<br>in `Evaluation.yml` | `./Predictions/MY_RUN/Dataset:i:mha` |
 | `Standardize`<br>in `Config.yml` and `Prediction.yml` | the two lines below, the same in both files |
-| `validation`<br>in `Config.yml` | `0.2`, to hold out about 20 % of the images, at least one case |
+| `validation`<br>in `Config.yml` | `0.2`, to hold out whole images for about 20 % of the patches, at least one |
 | `validation`<br>in `Evaluation.yml` | `./Statistics/MY_RUN/Validation_0.txt`, to score the held-out cases apart |
 
 ```yaml

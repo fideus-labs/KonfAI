@@ -112,7 +112,8 @@ the transforms.
 - a slice, `0:10`, or `0:-2` to leave the last two out;
 - a list mixing these.
 
-`validation` also takes a share: `0.2` holds out about 20 % of the data, at least one case, picked at random.
+`validation` also takes a share: `0.2` holds out whole cases for about 20 % of the patches, at least one case. They are
+picked at random, or are the last ones when `subset` has `shuffle: false`.
 `null` uses every case, and holds out none.
 
 ## `classpath`

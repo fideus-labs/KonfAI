@@ -130,7 +130,7 @@ evaluation they work together; in a prediction or a transform, each takes its ow
 | `-uncertainty` | Keep every model's result, for `uncertainty`. |
 | `--batch-size`, `--patch-size` | Patches per batch, and their size (one value for a cube). |
 | `--max-voxels N` | The pixels one pass may hold. Without it, KonfAI works it out from the card. |
-| `--set NAME=VALUE` | Change a setting, as `konfai-apps show` names it (`--set iterations=300`). A path from the first key of the config works too: `--set Predictor.Dataset.batch_size=2`. |
+| `--set NAME=VALUE` | Change a setting, as `konfai-apps show` names it (`--set iterations=300`). On this machine, a path from the first key of the config works too: `--set Predictor.Dataset.batch_size=2`. A server refuses it. |
 | `--seed N` | The seed of the run. |
 | `--prediction-file` | Another prediction config of the app. |
 | `--dense-transforms` | Write a registration's transform as a displacement field, never as an affine or a B-spline. |

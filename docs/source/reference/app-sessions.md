@@ -13,8 +13,8 @@ The session reads events on its standard input, one JSON per line. It writes its
 after `konfai-session:`. The model is loaded once and an image is read once, so each prediction costs a prediction only.
 
 It takes `infer`'s `--set`, `--tta`, `--ensemble`, `--prediction-file`, the patch options and one `--gpu` (the CPU without
-it). With `--host`, the session runs on a [server](app-server-api.md), which runs the app as it is and refuses these
-options.
+it). With `--host`, the session runs on a [server](app-server-api.md), on its first GPU unless you name one. The server
+runs the app as it is and refuses the other options.
 
 ## The events
 
@@ -37,7 +37,8 @@ The session writes a `Session` event when it starts. An `Object` added or update
 
 - Points are in millimetres, in LPS, in the order (x, y, z), as in a `.fcsv`. Each is `positive`, `negative` or `box` (two
   opposite corners). A `.fcsv` can be given instead.
-- An event that is refused changes nothing. An event sent twice gets its first answer.
+- An event that is refused changes nothing. An event sent twice gets its first answer. A server
+  keeps the files of the last prediction only, and answers an error for an earlier one.
 - A run that fails ends the session: every event is refused until a `Session` comes.
 - An app that needs another app keeps it loaded too, and computes its output once per image.
 

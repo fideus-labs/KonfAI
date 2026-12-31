@@ -15,6 +15,7 @@ It runs on the CPU in about a minute, on images that a script writes. `Transform
 ```bash
 git clone https://github.com/fideus-labs/KonfAI.git
 cd KonfAI/examples/Transform
+pip install "konfai[imaging]"
 python make_dataset.py                            # ./Raw/<case>/CT.mha, 6 cases
 
 konfai TRANSFORM --config Transform.yml --plan    # read the plan first
@@ -74,8 +75,8 @@ second run.
 
 In `Transform_expand.yml`, `Expand` makes the copies, and the random transforms go after it.
 
-`manual_seed` makes the copies the same at each run, and the same for an image and its mask
-([how](https://konfai.readthedocs.io/en/latest/usage/making-data.html)). Always set it.
+`manual_seed` makes the copies the same at each run. Always set it. An image and its mask get the same copies when their
+two lists match: [the conditions](https://konfai.readthedocs.io/en/latest/usage/making-data.html).
 
 ## Next
 

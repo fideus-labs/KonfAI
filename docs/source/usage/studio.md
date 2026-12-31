@@ -16,7 +16,8 @@ The chat needs a language model. With the Claude CLI installed and logged in, th
 a model on your own machine, see [below](#connect-a-language-model).
 
 ```{important}
-Your images stay on the machine that runs Studio. Your messages and the results of the tools go to the language model:
+Your images stay on the machine that runs Studio, unless you agree to send views of them to a hosted model for
+{doc}`Scout <scout>`. Your messages and the results of the tools go to the language model:
 folder names, sizes, scores. With a hosted model, they leave your machine.
 ```
 

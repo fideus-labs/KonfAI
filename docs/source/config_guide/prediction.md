@@ -146,7 +146,7 @@ outputs_dataset:
 
 The spacing follows the size: a layer of half the size gets twice the spacing. The origin stays on the first pixel of the
 input, so check the alignment before you use the layer as an image: pooling can shift it. The layer is assembled in
-memory, and refused when it is larger than `memory_budget`.
+memory, and refused when it is larger than `memory_budget`. The input's transforms are not undone.
 
 ### Get the same numbers twice
 

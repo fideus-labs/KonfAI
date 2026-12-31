@@ -54,8 +54,8 @@ larger than `memory_budget`.
 ## When it does not work as expected
 
 - **Memory still grows with the image.** A transform needs the whole image. The log names it, and
-  {ref}`the list of transforms <which-chains-stream>` says which ones do. Write the result once with `Save`, and go on from
-  that copy.
+  {ref}`the list of transforms <which-chains-stream>` says which ones do. If it fits in memory, write its result once with
+  `Save` and go on from that copy. If not, replace the transform.
 - **OME-Zarr is slow.** Look at the size of the chunks, the compression and `num_workers`.
 - **Seams in the result.** Raise `overlap`, or choose another `patch_combine`.
 - **The GPU runs out of memory at the end.** The output is what is large: reduce the classes, the test-time copies or the

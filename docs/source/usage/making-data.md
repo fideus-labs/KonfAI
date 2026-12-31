@@ -8,8 +8,8 @@ konfai TRANSFORM --config Transform.yml --plan   # print what it would do
 konfai TRANSFORM --config Transform.yml          # do it
 ```
 
-A case already written is skipped, so a run that stopped can be started again. A dataset larger than your memory is
-processed piece by piece.
+A case already written is skipped, so a run that stopped can be started again. An image larger than your memory is
+processed piece by piece, unless a transform needs the whole of it: `--plan` says so.
 
 ## Prepare every case
 
@@ -106,7 +106,8 @@ transforms:
 
 - the same starting grid, and the same changes of geometry before `Expand`;
 - the same `Expand` (`nb`, `pattern`, and `seed` if you set one);
-- the same random transforms, with the same values, in the same order.
+- the same random transforms, with the same values, in the same order;
+- the same `manual_seed`, if they are in two runs and `Expand` has no `seed`.
 
 A list holds one `Reduce` or one `Expand`, not both. To make copies and then merge them, use two runs.
 

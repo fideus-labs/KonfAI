@@ -27,7 +27,7 @@ class SmallNet(torch.nn.Module):
         return self.layers(image)
 ```
 
-It receives `[batch, channel, y, x]`, or `[batch, channel, z, y, x]` in 3D.
+It receives `[batch, channel, y, x]`. For 3D images, write it with `Conv3d`: it receives `[batch, channel, z, y, x]`.
 
 ## 2. Your loss
 

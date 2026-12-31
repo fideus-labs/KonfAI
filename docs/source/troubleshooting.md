@@ -86,7 +86,8 @@ prediction and evaluation ({doc}`reference/components/models`).
 
 ### Validation split behaves unexpectedly
 
-A share such as `0.2` holds out about 20 % of the data, at least one case, drawn again at each launch. The other forms of
+A share such as `0.2` holds out whole cases for about 20 % of the patches, at least one, drawn again at each launch
+unless `manual_seed` is set. The other forms of
 `validation` are in {doc}`config_guide/index`. To keep a split fixed across runs,
 give case names.
 

@@ -259,7 +259,7 @@ number of this documentation again.
   (`apps_manifest.example.json`). The weights, the original tools and the cases are not in the repository.
 - **Protocol**, for `benchmarks/perf/`: a benchmark refuses to run on a busy machine (`--force` runs it anyway, with a
   warning). It records the commit, the versions, the hardware and the power profile. The time is the median of three runs
-  after a warm-up, and the memory is the peak of all the processes together.
+  after a warm-up (one run for the apps), and the memory is the peak of all the processes together.
 
 ## Packaging and release
 

@@ -6,8 +6,8 @@
 konfai RESUME -y --config Config.yml --model Checkpoints/MY_RUN/resume_latest.pt
 ```
 
-`resume_latest.pt` is written at the end of each epoch. The training continues from there, with its optimizer, its
-schedulers and its early stopping. `epochs` counts from the very start: to train longer, raise it. After an early stop,
+`resume_latest.pt` is written at the end of each epoch, unless gradients are still being accumulated. The training
+continues from there, with its optimizer, its schedulers and its early stopping. `epochs` counts from the very start: to train longer, raise it. After an early stop,
 raise `patience` too.
 
 `RESUME --lr` changes the learning rate. A checkpoint saved in the middle of an epoch is for predictions and cannot be
@@ -38,7 +38,8 @@ Trainer:
 Without `manual_seed`, a training draws a seed and writes it in `Statistics/<train_name>/Seed.txt`. Set `manual_seed` to
 that number to repeat the run.
 
-The held-out cases are drawn again at each launch, among the cases found. If you add, remove or rename cases, `RESUME`
+The held-out cases are drawn at each launch: the same seed and the same cases give the same split, and `RESUME` takes the
+seed of the run it continues. If you add, remove or rename cases, `RESUME`
 warns and names those that changed side. To keep the same split, give `validation` a list or a file of case names.
 
 A resumed run gives exactly the same numbers on the CPU with `num_workers: 0` and no augmentation. Otherwise it continues

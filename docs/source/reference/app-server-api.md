@@ -20,6 +20,9 @@ export KONFAI_API_TOKEN=choose-a-long-secret
 konfai-apps infer VBoussot/ImpactSynth:CBCT -i ./cbct.mha -o ./Output --gpu 0 --host my-server --port 8000
 ```
 
+These two commands speak plain HTTP: the token and the images travel in the clear. Outside a network you trust, give the
+server `--ssl-certfile` and `--ssl-keyfile`, and the client `--https`.
+
 `--gpu 0` is then the GPU of the server. {doc}`cli` lists the options of the server. The rest of this page is for a program
 that talks to it over HTTP; from Python, use `KonfAIAppClient` ({doc}`../usage/python-api`).
 

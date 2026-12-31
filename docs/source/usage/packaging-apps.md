@@ -104,7 +104,8 @@ konfai-apps publish ./dist/CT_SEG your-name/my-apps
 ```
 
 Every file of the folder is uploaded, whatever a `.gitignore` says: remove anything private first. `--private` creates a
-private repository. An app that does not load is refused before anything is sent.
+private repository. An app that does not load is refused before anything is sent. Run
+`konfai-apps check` first: it says whether the app works.
 
 Your colleagues then run:
 
