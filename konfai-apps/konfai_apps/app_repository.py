@@ -1589,12 +1589,16 @@ class LocalAppRepository(AppRepositoryInfo):
 
         data = _load_tree(self._download(config_filename))  # as installed: its included blocks in place
         root = _root(data)
+        # What the app names in app.json's parameters is the method's, wherever the config holds it.
+        declared = [_override_keys(f"{name}=", data, self._parameters)[2] for name in self._parameters]
         for override in overrides:
             try:
                 name, _, keys = _override_keys(override, data, self._parameters)
             except AppRepositoryError:
                 # A model parameter before an earlier override makes the model's block: no path a preset may not set.
                 # The ordered writer below resolves it, or refuses it, in its turn.
+                continue
+            if keys in declared:
                 continue
             # the root itself (Predictor.={...}) replaces the seed, the data and the outputs with the rest
             if keys[:1] == [root] and (len(keys) == 1 or keys[1] in ("manual_seed", "Dataset", "outputs_dataset")):
