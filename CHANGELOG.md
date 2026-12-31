@@ -16,6 +16,8 @@ Each version's section is the body of its GitHub Release. How a section is writt
 ### 🐛 Bug Fixes
 
 - A preset may set a key the app names among its `parameters`.
+- `Normalize` and `Standardize` refuse a case that holds NaN: its statistics are NaN, and the map came out empty without a
+  word.
 
 ## v1.9.2 (2026-12-28)
 
