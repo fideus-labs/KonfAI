@@ -208,6 +208,7 @@ def _dataset_iter(rows: Sequence[int] = (0,), patch_transforms: Sequence[object]
         placement="pad",
         get_patch_slices=lambda index_augmentation: [(slice(row, row + 2), slice(0, 2)) for row in rows],
         get_sweep_axis=lambda index_augmentation: 0,
+        mirrored=lambda index_augmentation: (),
     )
     manager = SimpleNamespace(name="CASE_000", patch=patch, cache_attributes=[Attribute({"Origin": [0.0, 0.0]})])
     group = SimpleNamespace(transforms=[], patch_transforms=list(patch_transforms))
