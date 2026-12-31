@@ -211,7 +211,37 @@ class _DerivedGrid(_TargetGrid):
 #: What ``Resample(interpolation=...)`` takes.
 INTERPOLATIONS = ("linear", "nearest", "cubic", "bspline", "nearest_even")
 #: The grid rules of ``Resample(grid=...)`` other than KonfAI's own.
-GRID_RULES = ("faces", "zoom", "centers", "ceil", "floor")
+GRID_RULES = ("faces", "zoom", "centers", "ceil", "ceil_nifti", "floor")
+
+
+def _nifti_axes(direction: np.ndarray, spacing: np.ndarray) -> np.ndarray:
+    """The axes (columns, in mm) a NIfTI holds for a case, to the last bit of its float32. ITK normalizes the ones it
+    reads: those are the multiples of the direction's columns, nearest the spacing, whose numbers are all float32. For
+    a direction that has none, or whose columns are not orthogonal, the axes ITK writes: the orthogonal matrix nearest
+    the direction (``nifti_make_orthog_mat44``), times the spacing."""
+    single, double = np.float32, np.float64
+    axis = range(len(spacing))
+    lead = direction[np.abs(direction).argmax(axis=0), axis]  # the largest number of each column
+    near = (lead * spacing).astype(single)
+    halves = sorted(range(-8, 9), key=abs)  # of a float32 step: the ones under a power of two are half as long
+    leads = (near + np.outer(halves, np.spacing(near)) / 2).astype(single)
+    read = direction * (leads.astype(double) / lead)[:, None]
+    exact = np.isclose(read, read.astype(single), rtol=1e-14, atol=0).all(axis=1)
+    if exact.any(axis=0).all() and np.allclose(direction.T @ direction, np.eye(len(direction)), atol=1e-5):
+        return read[exact.argmax(axis=0), :, axis].T.astype(single)
+    axes = direction.T.astype(single)
+    axes *= (1 / np.sqrt((axes * axes).sum(axis=1).astype(double)))[:, None].astype(single)
+    moved, steps = 1.0, 0
+    while moved >= 3e-6 and steps < 100:
+        back = np.linalg.inv(axes.astype(double)).T.astype(single)
+        gain = single(1)
+        if moved > 0.3:  # far from orthogonal still: scaled first
+            sums = [[single(abs(m.astype(double)).sum(axis=k).max()) for k in (0, 1)] for m in (axes, back)]
+            sizes = [single(np.sqrt(double(rows * columns))) for rows, columns in sums]
+            gain = single(np.sqrt(double(sizes[1] / sizes[0])))
+        last, axes = axes, single(0.5) * (gain * axes + single(1 / double(gain)) * back)
+        moved, steps = abs(axes.astype(double) - last).sum(), steps + 1
+    return axes.T * spacing.astype(single)
 
 
 class _RuleGrid(_DerivedGrid):
@@ -225,8 +255,9 @@ class _RuleGrid(_DerivedGrid):
     - ``centers``: ``round((n - 1) s / s' + 1)`` pixels, the spacing ``s'`` exactly, pixel 0's center where it was
       when the map between the two grids is a scaling to 1e-8 of a pixel; otherwise (a direction off the axes, whose
       columns a float32 header leaves a little skewed) index ``n / 2`` of the case on index ``m / 2`` of the grid;
-    - ``ceil`` (lab2im's ``resample_volume``): ``ceil(n s / s')`` pixels, the spacing ``s'`` exactly, the lower
-      outer faces where the case's are;
+    - ``ceil``: ``ceil(n s / s')`` pixels, the spacing ``s'`` exactly, the lower outer faces where the case's are;
+    - ``ceil_nifti`` (lab2im's ``resample_volume``): ``ceil``'s with ``s`` the length of the axis in the float32 affine
+      of the case's NIfTI, whose rounding gives a tilted case of 192 pixels of 1 mm 193 of them;
     - ``floor`` (torch's ``interpolate(scale_factor=s / s')``): ``floor(n s / s')`` pixels, placed as ``ceil``'s.
 
     ``ceil`` and ``floor`` count ``n s / s'`` as the integer it is within a millionth of itself; a ``scale`` under
@@ -244,8 +275,13 @@ class _RuleGrid(_DerivedGrid):
         even, as numpy's)."""
         wanted = self._wanted(source, name)
         scales = np.zeros(source.rank) if self.scale is None else self.scale
+        spacing = source.spacing_xyz
+        if self.rule == "ceil_nifti":
+            lengths = np.linalg.norm(_nifti_axes(source.direction_xyz, spacing).astype(np.float64), axis=0)
+            asked = cast("np.ndarray", self.scale if self.spacing is None else self.spacing)
+            spacing = np.where(asked > 0, lengths, spacing)  # an axis left at 0 keeps the case's
         sizes = []
-        for n, s, t, scale in zip(source.size_zyx, source.spacing_xyz[::-1], wanted[::-1], scales[::-1], strict=True):
+        for n, s, t, scale in zip(source.size_zyx, spacing[::-1], wanted[::-1], scales[::-1], strict=True):
             if self.rule == "faces":
                 count = round(float(s) / float(t) * n)
             elif self.rule == "zoom":
@@ -259,7 +295,8 @@ class _RuleGrid(_DerivedGrid):
             else:  # the samples np.arange lays from the lower face: ceil(n s / s') of them, to its rounding
                 factor = float(scale) or float(s) / float(t)
                 start, step = -(factor - 1) / (2 * factor), 1.0 / factor
-                count = len(np.arange(start, start + step * pixel_count(n * factor, math.ceil), step))
+                held = math.ceil(n * factor) if self.rule == "ceil_nifti" else pixel_count(n * factor, math.ceil)
+                count = len(np.arange(start, start + step * held, step))
             sizes.append(max(1, int(count)))
         return tuple(sizes)
 
@@ -270,7 +307,7 @@ class _RuleGrid(_DerivedGrid):
         if self.rule == "centers":
             wanted = self._wanted(source, name)
             return Grid(size, self._centers_origin(source, size, wanted), wanted, source.direction_xyz)
-        if self.rule in ("ceil", "floor"):
+        if self.rule in ("ceil", "ceil_nifti", "floor"):
             wanted = self._wanted(source, name)
             lower = source.origin_xyz + 0.5 * (source.direction_xyz @ (wanted - source.spacing_xyz))
             return Grid(size, lower, wanted, source.direction_xyz)
@@ -969,10 +1006,12 @@ class Resample(TransformInverse):
     ``grid`` places a ``spacing`` grid by a rule (:class:`_RuleGrid`): ``konfai`` (the default, ``align``
     decides), ``faces`` (``round(s / s' * n)`` pixels, extents aligned; ``linear`` and ``bspline`` are
     scikit-image's ``resize`` orders 1 and 3, clipped to the input's range, and an axis whose spacing is over
-    three times the finest is resampled apart, by nearest neighbor), ``zoom`` (``scipy.ndimage.zoom`` with
+    three times the finest is resampled apart, by nearest neighbor, judged on the grid read, then on the other;
+    ``case_axis_first`` judges the case's first on the way back too), ``zoom`` (``scipy.ndimage.zoom`` with
     its corners aligned, the header's spacing ``s / (s / s')``), ``centers`` (pixel 0
-    kept, ``round((n - 1) s / s' + 1)`` pixels) or ``ceil`` (lab2im's ``resample_volume``: ``ceil(n s / s')``
-    pixels of ``s'`` exactly, the lower outer faces aligned; with ``fill: edge``, its clamped samples) or ``floor``
+    kept, ``round((n - 1) s / s' + 1)`` pixels), ``ceil`` (``ceil(n s / s')`` pixels of ``s'`` exactly, the lower
+    outer faces aligned), ``ceil_nifti`` (the same with ``s`` as the case's NIfTI holds it in float32: lab2im's
+    ``resample_volume``; with ``fill: edge``, its clamped samples) or ``floor``
     (``floor(n s / s')`` pixels, placed as ``ceil``'s: torch's ``interpolate(scale_factor=s / s')``, with
     ``fill: edge``). ``scale`` names the density as ``spacing`` does, by how many times the case's it is on each
     axis, in array order as a ``shape``: on grid ``konfai``, torch's ``interpolate(size=floor(n * scale))``.
@@ -1045,8 +1084,15 @@ class Resample(TransformInverse):
         antialias_sigma: float = 0.0,
         tolerance: float = 0.0,
         scale: list[float] | None = None,
+        case_axis_first: bool = False,
     ) -> None:
         super().__init__(inverse)
+        if case_axis_first and grid != "faces":
+            raise TransformError(
+                f"'Resample' was given case_axis_first on grid '{grid}'.",
+                "Only grid: faces resamples an axis apart: ask for it, or drop case_axis_first.",
+            )
+        self.case_axis_first = case_axis_first
         self.antialias = _antialias_mode(antialias, interpolation, shape, transforms, field, field_group, align)
         self.antialias_border = checked_border("Resample", antialias_border)
         self.antialias_sigma = float(antialias_sigma)
@@ -1230,7 +1276,7 @@ class Resample(TransformInverse):
             if grid not in GRID_RULES:
                 raise TransformError(
                     f"'Resample' has an unknown grid '{grid}'.",
-                    "Use grid: konfai (the default: align decides where it sits), faces, zoom, centers, ceil or floor.",
+                    "Use grid: konfai (the default: align decides where it sits) or " + ", ".join(GRID_RULES) + ".",
                 )
             if spacing is None and (scale is None or grid == "faces"):
                 raise TransformError(
@@ -1935,14 +1981,15 @@ class Resample(TransformInverse):
     def _separate_axis(self, case: Grid | np.ndarray, name: str, forward: bool) -> int | None:
         """The axis the faces grid resamples apart (``grid: faces``), from the case's grid (or its spacing
         ``(x, y, z)``): judged forward on the case's spacing then the one asked for, back on the one asked for then
-        the case's."""
+        the case's (``case_axis_first``: as forward)."""
         if self.grid != "faces":
             return None
         spacing = case.spacing_xyz if isinstance(case, Grid) else np.asarray(case, dtype=np.float64)
         asked = cast("np.ndarray", cast("_DerivedGrid", self._target).spacing)
         wanted = np.where(asked > 0, asked, spacing)
         case_zyx, wanted_zyx = [float(v) for v in spacing[::-1]], [float(v) for v in wanted[::-1]]
-        return separate_axis(case_zyx, wanted_zyx) if forward else separate_axis(wanted_zyx, case_zyx)
+        case_first = forward or self.case_axis_first
+        return separate_axis(case_zyx, wanted_zyx) if case_first else separate_axis(wanted_zyx, case_zyx)
 
     def _by_spline(self, mode: str, case: Grid, name: str, forward: bool) -> tuple[bool, int | None]:
         """Whether this resample runs through :mod:`konfai.data.spline` (scipy's and scikit-image's arithmetic, on

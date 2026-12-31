@@ -1596,8 +1596,13 @@ class LocalAppRepository(AppRepositoryInfo):
                 # A model parameter before an earlier override makes the model's block: no path a preset may not set.
                 # The ordered writer below resolves it, or refuses it, in its turn.
                 continue
-            # the root itself (Predictor.={...}) replaces the seed, the data and the outputs with the rest
-            if keys[:1] == [root] and (len(keys) == 1 or keys[1] in ("manual_seed", "Dataset", "outputs_dataset")):
+            # the root itself (Predictor.={...}) replaces the seed, the data and the outputs with the rest; a key the
+            # app names among its parameters is the method's, wherever it lies
+            if (
+                name not in self._parameters
+                and keys[:1] == [root]
+                and (len(keys) == 1 or keys[1] in ("manual_seed", "Dataset", "outputs_dataset"))
+            ):
                 raise AppRepositoryError(
                     f"The {what} of app '{self.get_name()}' sets '{name}': a preset sets the method's parameters, "
                     "never the seed, the data or the outputs.",

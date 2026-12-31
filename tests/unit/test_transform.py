@@ -2269,3 +2269,11 @@ def test_a_rounding_cast_is_numpys_rint() -> None:
     cast = TensorCast("int16", round=True, inverse=False)
     assert np.array_equal(cast("case", values, Attribute()).numpy(), np.rint(values.numpy()).astype(np.int16))
     assert not cast.patch_locality(Attribute()).preserves_statistics
+
+
+@pytest.mark.parametrize("stage", [Normalize(), Standardize(), Standardize(nonzero=True, inverse=False)])
+def test_a_case_that_holds_nan_is_refused_by_the_stages_that_scale_it(stage) -> None:
+    volume = torch.rand(1, 4, 5, 6)
+    volume[0, 1, 2, 3] = float("nan")
+    with pytest.raises(TransformError, match=r"'P'.*holds NaN"):
+        stage("P", volume, Attribute())

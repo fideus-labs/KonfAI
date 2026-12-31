@@ -19,7 +19,7 @@
 """The patch grid of a case and of a model input."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from typing import Any, NamedTuple, get_args
 
 import numpy as np
@@ -77,6 +77,8 @@ class Patch(ABC):
         self.overlap = overlap
         #: The spatial shape each copy's grid is cut on, recorded by ``load``.
         self._shapes: dict[int, list[int]] = {}
+        #: The axes each copy's windows are mirrored along (``mirrored``), recorded by ``load``.
+        self._mirrored: dict[int, tuple[int, ...]] = {}
         #: The cut itself, made on first use and left out of the pickle (``__getstate__``).
         self._grids: dict[int, _PatchGrid] = {}
         #: What pads a patch past the volume (on both sides of it unless ``placement`` is ``pad``): a value, ``edge``
@@ -108,10 +110,16 @@ class Patch(ABC):
         """The spatial ``shape`` a free axis is sized on: its own, no axis under ``min_size``."""
         return [max(extent, least) for extent, least in zip(shape, self.min_size or shape, strict=True)]
 
-    def load(self, shape: list[int], a: int = 0) -> None:
-        """Record the spatial shape copy ``a``'s grid is cut on; the cut itself waits for a consumer."""
+    def load(self, shape: list[int], a: int = 0, mirrored: Iterable[int] = ()) -> None:
+        """Record the spatial shape copy ``a``'s grid is cut on, and the axes the copy mirrors; the cut itself waits
+        for a consumer."""
         self._shapes[a] = list(shape)
+        self._mirrored[a] = tuple(mirrored) if self.placement == "spread" else ()
         self._grids.pop(a, None)
+
+    def mirrored(self, a: int = 0) -> tuple[int, ...]:
+        """The axes copy ``a``'s windows are mirrored along: those the copy mirrors, under ``spread``."""
+        return self._mirrored.get(a, ())
 
     def _grid(self, a: int) -> _PatchGrid:
         """Copy ``a``'s cut, made once from the recorded shape (``__getstate__`` drops it)."""
@@ -133,6 +141,7 @@ class Patch(ABC):
                 self._declared_free_axis,
                 sweep_axis,
                 placement=self.placement,
+                mirrored=self.mirrored(a),
             )
             grid = self._grids[a] = _PatchGrid(sweep_axis, slices)
         return grid
@@ -201,8 +210,8 @@ class Patch(ABC):
                     target = free_axis_extent(sized_on[axis], self.free_axis_multiple, axis, nspatial)
                 p = 0 if _slice.start + target <= extent else target - (extent - _slice.start)
                 # Placed ``end`` or ``spread``, the volume sits in the middle of its patch: half the padding before
-                # it (the floor). Placed on the stride, all of it comes after.
-                before = 0 if self.placement == "pad" else p // 2
+                # it (the floor, the ceiling on a mirrored axis). Placed on the stride, all of it comes after.
+                before = 0 if self.placement == "pad" else (p + (axis in self.mirrored(a))) // 2
                 constant_padding.append(before)
                 constant_padding.append(p - before)
 
@@ -289,7 +298,8 @@ class DatasetPatch(Patch):
     at ``1e-3``); ``spread`` the fewest patches that step, unrounded, covers the axis with, spread evenly from its first
     pixel to its last, each start rounded to a pixel and one that rounds onto the previous start placed once. Under
     ``end`` and ``spread`` only an axis shorter than the patch is padded, the floor of half the padding before the
-    volume and the rest after.
+    volume and the rest after. Under ``spread`` a copy ``Flip`` mirrors is cut on the case's own windows, mirrored
+    with it: the network reads each window mirrored, whatever the extent.
 
     ``min_size`` is the least extent a free (``0``) axis is given, one per axis: a shorter case is padded up to it, as a
     patch of that size pads it, for a network that never saw a smaller window.

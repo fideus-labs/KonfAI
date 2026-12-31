@@ -584,6 +584,11 @@ def _drive_prediction(
             return patch_slices
 
         @staticmethod
+        def mirrored(index_augmentation: int) -> tuple[int, ...]:
+            del index_augmentation
+            return ()
+
+        @staticmethod
         def get_sweep_axis(index_augmentation: int) -> int:
             del index_augmentation
             return sweep_axis

@@ -62,6 +62,15 @@ def _seeded_scalar(cache_attribute: Attribute, key: str) -> float:
         return float(cache_attribute.get_tensor(key).reshape(-1)[0])
 
 
+def _refuse_nan(stage: "Normalize | Standardize", name: str, *statistics: Any) -> None:
+    """One NaN pixel makes every statistic of its case NaN, and with them every pixel the stage gives."""
+    if any(np.isnan(np.asarray(statistic)).any() for statistic in statistics):
+        raise TransformError(
+            f"'{type(stage).__name__}' cannot scale case '{name}': it holds NaN, so its statistics are NaN too.",
+            "Replace them in the file first (numpy.nan_to_num writes 0, as ITK reads a NaN of a NIfTI).",
+        )
+
+
 def _writes_into(volume: torch.Tensor, stat: torch.Tensor) -> bool:
     """Whether an op of ``volume`` with ``stat`` keeps its shape and dtype: it then writes into the
     volume, where the out-of-place spelling allocates a second one."""
@@ -448,6 +457,7 @@ class Normalize(TransformInverse):
                 cache_attribute[key] = found[key] if key in found else _extremum(key.lower(), values)
         if not self.lazy:
             input_min, input_max = (float(cache_attribute[key]) for key in self._keys)
+            _refuse_nan(self, name, input_min, input_max)
             norm = input_max - input_min
 
             # Never into the tensor handed over (``writes_input``). Every branch yields the floating dtype the affine
@@ -611,7 +621,7 @@ class Standardize(TransformInverse):
 
     def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         if self.nonzero:
-            return self._nonzero(tensor, cache_attribute)
+            return self._nonzero(name, tensor, cache_attribute)
         streamed = "StatisticsSeeded" in cache_attribute
         # A bare 'Mean' seed is an unmasked stage's.
         unknown = _unknown(self, cache_attribute, streamed and self.mask is None)
@@ -632,7 +642,9 @@ class Standardize(TransformInverse):
                 cache_attribute[key] = torch.tensor([float(statistics[key.lower()])], dtype=torch.float32)
         if self.lazy:
             return tensor
-        return self._standardized(tensor, cache_attribute.get_tensor("Mean"), cache_attribute.get_tensor("Std"))
+        mean, std = (cache_attribute.get_tensor(key) for key in ("Mean", "Std"))
+        _refuse_nan(self, name, mean, std)
+        return self._standardized(tensor, mean, std)
 
     def _standardized(self, tensor: torch.Tensor, mean: torch.Tensor, std: torch.Tensor) -> torch.Tensor:
         centered = _shifted(tensor, self._broadcast(mean.to(tensor.device), tensor))
@@ -646,7 +658,7 @@ class Standardize(TransformInverse):
             return stat.reshape(-1, *([1] * (tensor.dim() - 1)))
         return stat
 
-    def _nonzero(self, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+    def _nonzero(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
         """Each channel over its non-zero pixels, by the statistics a streamed region is seeded with, else those of the
         tensor in hand, folded as a scan of the store folds them (:func:`nonzero_statistics`); what was applied is
         recorded per channel."""
@@ -672,6 +684,7 @@ class Standardize(TransformInverse):
             mean, std = _stated(means, index), _stated(stds, index)
             applied.append((mean, std))
             if not self.lazy and values.numel():
+                _refuse_nan(self, name, mean, std)
                 channel[selected] = (values - mean).div_(std)
         for key, values in zip(self._keys, zip(*applied, strict=True), strict=True):
             cache_attribute[key] = torch.tensor(values)

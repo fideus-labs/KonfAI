@@ -162,6 +162,7 @@ def test_a_multi_patch_case_writes_the_assembled_field(tmp_path: Path, patches: 
         placement="pad",
         get_patch_slices=lambda augmentation: regions,
         get_sweep_axis=lambda augmentation: 0,
+        mirrored=lambda augmentation: (),
     )
     case = SimpleNamespace(cache_attributes=[header], name="P000", patch=patch)
     output = OutputDataset.__new__(OutputDataset)

@@ -133,6 +133,22 @@ def test_a_resample_on_the_faces_grid_counts_its_voxels_and_comes_back(
     assert tuple(restored.shape[1:]) == shape
 
 
+def test_the_way_back_judges_the_axis_apart_on_the_grid_read_or_on_the_case_s() -> None:
+    """A case thick along x on a grid thick along z: the way back resamples z apart, or x under ``case_axis_first``."""
+    for first, axis in ((False, 0), (True, 2)):
+        stage = Resample(
+            spacing=[1.0, 1.0, 5.0], grid="faces", interpolation="bspline", inverse_interpolation="linear",
+            case_axis_first=first,
+        )  # fmt: skip
+        attribute = Attribute(geometry([0.0, 0.0, 0.0], [6.0, 1.0, 1.0], None))
+        read = stage("case", torch.from_numpy(_RNG.normal(size=(1, 30, 20, 8)).astype(np.float32)), attribute)
+        back = stage.inverse("case", read.clone(), attribute)
+        want = resample_faces(read.numpy(), (30, 20, 8), 1, axis).astype(np.float32)
+        np.testing.assert_array_equal(back.numpy(), want)
+    with pytest.raises(TransformError, match="case_axis_first"):
+        Resample(spacing=[1.0, 1.0, 5.0], case_axis_first=True)
+
+
 def _zoomed(volume: np.ndarray, spacing: list[float], card: bool = False, **kwargs) -> torch.Tensor:
     stage = Resample(spacing=spacing, **kwargs)
     if card:
@@ -240,7 +256,7 @@ def _lab2im(**settings) -> Resample:
     """lab2im's ``resample_volume`` onto 1 mm, as a stage."""
     return Resample(
         spacing=[1.0, 1.0, 1.0],
-        grid="ceil",
+        grid="ceil_nifti",
         interpolation="linear",
         fill="edge",
         antialias="gaussian",
@@ -255,7 +271,7 @@ def _lab2im(**settings) -> Resample:
     [([0.7, 0.8, 2.5], (21, 60, 70)), ([1.3, 1.0, 0.5], (40, 33, 37)), ([1.0, 1.0, 1.0], (16, 18, 20))],
     ids=["finer-in-plane", "mixed", "at-1mm"],
 )
-def test_the_ceil_grid_with_lab2ims_sigma_is_resample_volume(spacing, shape, tmp_path) -> None:
+def test_the_ceil_nifti_grid_with_lab2ims_sigma_is_resample_volume(spacing, shape, tmp_path) -> None:
     ndi = _ndi()
     interpolate = pytest.importorskip("scipy.interpolate")
     sitk = pytest.importorskip("SimpleITK")
@@ -267,9 +283,10 @@ def test_the_ceil_grid_with_lab2ims_sigma_is_resample_volume(spacing, shape, tmp
     header = geometry(origin.tolist(), spacing)
     header["Direction"] = direction.flatten()
 
-    # The published SynthSeg apps' stage (lab2im's resample_volume), on nibabel's (i, j, k) axes, in float64.
+    # The published SynthSeg apps' stage (lab2im's resample_volume), on nibabel's (i, j, k) axes, in float64 from the
+    # float32 affine of a NIfTI.
     affine = np.eye(4)
-    affine[:3, :3], affine[:3, 3] = direction * np.array(spacing), origin
+    affine[:3, :3], affine[:3, 3] = (direction * np.array(spacing)).astype(np.float32), origin
     factor = np.sqrt(np.sum(affine * affine, axis=0))[:-1]
     sigmas = 0.25 / factor
     sigmas[factor > 1] = 0
@@ -288,11 +305,11 @@ def test_the_ceil_grid_with_lab2ims_sigma_is_resample_volume(spacing, shape, tmp
     stage, case = _lab2im(inverse_interpolation="nearest", inverse_fill=0.0), Attribute(header)
     assert stage.transform_shape("CT", "case", list(shape), Attribute(header)) == list(want.shape)
     got = stage("case", torch.from_numpy(volume)[None], case)
-    np.testing.assert_allclose(got[0].numpy(), want, rtol=0, atol=1e-4)
+    np.testing.assert_allclose(got[0].numpy(), want, rtol=0, atol=5e-4)
     written = np.eye(4)
     written[:3, :3] = case.get_np_array("Direction").reshape(3, 3) * case.get_np_array("Spacing")
     written[:3, 3] = case.get_np_array("Origin")
-    np.testing.assert_allclose(written, new, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(written, new, rtol=0, atol=1e-7)
 
     # A region is the whole volume's, read from its surroundings.
     dataset = Dataset(tmp_path / "D", "mha")
@@ -349,6 +366,41 @@ def test_a_spacing_stored_in_float32_counts_as_its_decimal(rule: str, stored: fl
         1_000_000,
         2,
     ]
+
+
+def test_the_ceil_nifti_grid_counts_a_tilted_case_on_the_affine_of_its_nifti(tmp_path) -> None:
+    """192 pixels of 1 mm along a tilted axis are 192.00001 of them in float32, and lab2im lays 193 (MRART's scans);
+    the case read from that NIfTI, whose axes ITK normalizes, has the same count. So has a case whose axes are not
+    orthogonal, which ITK writes as the nearest ones that are."""
+    sitk = pytest.importorskip("SimpleITK")
+    size, more = np.array([192, 256, 256]), 0
+    for *turns, lean in ((10, 5, -3, 0), (-4, 8, 12, 0), (7, -11, 2, 0), (3, 9, -3, 0), (0, 0, 0, 0), (0, 0, 0, 0.5)):
+        (sx, sy, sz), (cx, cy, cz) = np.sin(np.deg2rad(turns)), np.cos(np.deg2rad(turns))
+        about = ([[1, 0, 0], [0, cx, -sx], [0, sx, cx]], [[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
+        header = geometry([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+        about += ([[1, lean, 0], [0, 1, 0], [0, 0, 1]],)
+        header["Direction"] = (
+            np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]]) @ about[1] @ about[0] @ about[2]
+        ).flatten()
+        image = sitk.Image(size.tolist(), sitk.sitkUInt8)
+        image.SetDirection(header.get_np_array("Direction").tolist())
+        sitk.WriteImage(image, tmp_path / "case.nii")
+        affine = np.frombuffer((tmp_path / "case.nii").read_bytes()[280:328], np.float32).reshape(3, 4)
+        want = np.ceil(size * np.sqrt(np.sum(affine[:, :3].astype(np.float64) ** 2, axis=0)))
+        read = geometry([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+        read["Direction"] = np.array(sitk.ReadImage(tmp_path / "case.nii").GetDirection())
+        for held in (header, read):
+            assert _lab2im().transform_shape("CT", "case", size[::-1].tolist(), held) == want[::-1].tolist()
+        more += (want > size).sum()
+    assert more
+
+
+def test_the_ceil_nifti_grid_keeps_an_axis_left_at_0_and_takes_a_plane() -> None:
+    """0.8 mm is above itself in float32: an axis kept at it keeps its 320 pixels, one asked for at 0.8 gets a 321st."""
+    header = geometry([0.0, 0.0], [0.8, 1.0], None)
+    for asked, want in ((0.0, [4, 320]), (0.8, [4, 321])):
+        stage = Resample(spacing=[asked, 1.0], grid="ceil_nifti")
+        assert stage.transform_shape("CT", "P", [4, 320], Attribute(header)) == want
 
 
 def test_a_volume_at_the_spacing_asked_for_but_for_float32_is_kept() -> None:

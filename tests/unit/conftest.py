@@ -221,6 +221,11 @@ def _drive_tta(
             return patch_slices
 
         @staticmethod
+        def mirrored(index_augmentation: int) -> tuple[int, ...]:
+            del index_augmentation
+            return ()
+
+        @staticmethod
         def get_sweep_axis(index_augmentation: int) -> int:
             # These grids are cut along axis 0, which is what these doubles' slices assume.
             del index_augmentation

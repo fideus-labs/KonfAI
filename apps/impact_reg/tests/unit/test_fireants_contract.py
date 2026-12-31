@@ -261,6 +261,8 @@ def test_only_a_mutual_information_stage_sees_rescaled_intensities(monkeypatch: 
     _engine(affine_metric="mi", deformable_method="syn").register(ct, ct, -1)
     assert all(0.0 <= low and high < 1.0 for low, high in seen["linear"])
     assert all(low == -1000.0 for low, _ in seen["deformable"])
+    _engine(affine_metric="mi", deformable_method="syn", winsorize_mi=False).register(ct, ct, -1)
+    assert all(low == -1000.0 for low, _ in seen["linear"])  # FireANTs' own scaling
 
 
 def test_the_mutual_information_images_stay_under_1_once_interpolated() -> None:

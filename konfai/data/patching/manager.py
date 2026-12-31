@@ -144,6 +144,8 @@ def _covers(region: tuple[slice, ...], target: tuple[slice, ...]) -> bool:
 #: landing and the plan's walks are a few dozen; training adds the states each epoch's draws hand the stages after
 #: them. An entry is a shape and a few attributes' text, so the bound is on count: a case's few kilobytes at most.
 FOLDS_KEPT = 256
+#: The localities whose output pixels sit where the input's do.
+_ON_THE_SAME_GRID = (LocalityKind.POINTWISE, LocalityKind.HALO, LocalityKind.GLOBAL_STAT, LocalityKind.SLAB)
 #: What a stage's shape fold records of the case for its later folds: a ``Crop``'s box, and the mark of an empty one.
 _CASE_FACTS = ("box", "boxempty")
 #: What a stage records for its inverse alone, beside the geometry.
@@ -256,6 +258,7 @@ class DatasetManager:
         # list would let a later mutation of it move a grid already handed out.
         self.patch = copy.copy(patch) if patch is not None else DatasetPatch(_shape)
         self.patch.patch_size, self.patch._shapes = copy.copy(self.patch.patch_size), {}
+        self.patch._mirrored = {}
         self.patch.load(_shape, 0)
         # The spatial grid each copy's patches are cut on: the un-augmented copy's is the source shape
         # folded by the transforms, and a copy whose draw changes shape (Permute, Mask) has its own.
@@ -398,8 +401,22 @@ class DatasetManager:
             self._adopt_case_facts(foldings[index], attributes[index])
             self.cache_attributes.append(attributes[index])
             self.shapes.append(list(shapes[index]))
-            self.patch.load(list(shapes[index]), index + 1)
+            self.patch.load(list(shapes[index]), index + 1, self._mirrored(self._expand_post, index, attributes[index]))
         self.total_augmentations = expand.nb
+
+    def _mirrored(self, stages: Iterable[Any], a: int, attribute: Attribute) -> set[int]:
+        """The axes the draws among ``stages`` mirror copy ``a`` along, followed through those that reorder the axes: two
+        mirrors of an axis are none, and past a transform that changes the grid the copy is no mirror of the case."""
+        axes: set[int] = set()
+        for stage in stages:
+            if isinstance(stage, DataAugmentation):
+                remap = stage.axis_remap(self.index, a)
+                if remap is not None:
+                    axes = {axis for axis, (source, mirrored) in enumerate(remap) if (source in axes) != mirrored}
+                axes ^= stage.mirrored(self.index, a)
+            elif stage.patch_locality(attribute).kind not in _ON_THE_SAME_GRID:
+                axes = set()
+        return axes
 
     def _draw_augmentation_lists(self, reset_state: bool) -> None:
         """The training form: copies declared as ``Dataset.augmentations`` lists, applied after the
@@ -426,11 +443,16 @@ class DatasetManager:
                 seed = data_augmentations.draw_seed
                 with contextlib.nullcontext() if seed is None else _drawn_from(seed, self.name, kind, occurrence):
                     shape = data_augmentation.state_init(self.index, shape, foldings)
+            reached = [
+                draw
+                for draw in data_augmentations.data_augmentations
+                if draw.groups is None or self.group_dest in draw.groups
+            ]
             for it, s in enumerate(shape):
                 self._adopt_case_facts(foldings[it], caches_attribute[it])
                 self.cache_attributes.append(caches_attribute[it])
                 self.shapes.append(s)
-                self.patch.load(s, i)
+                self.patch.load(s, i, self._mirrored(reached, it, caches_attribute[it]))
                 i += 1
             self.total_augmentations += data_augmentations.nb
 

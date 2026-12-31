@@ -889,6 +889,31 @@ def test_a_rescaled_source_and_a_mask_of_ones_read_by_boxes():
     assert OnesSource((4, 5, 6), "cpu").read([1, 0, 2], [3, 5, 6]).shape == (1, 1, 2, 5, 4)
 
 
+def test_without_winsorize_mi_a_box_is_on_the_pair_s_scale(tmp_path, monkeypatch):
+    """The boxes of a level count their intensities over the pair's largest value: none is divided by its own."""
+    from impact_reg_konfai.models import fireants_sampled
+    from impact_reg_konfai.models.fireants import FireANTsEngine
+
+    paths = [tmp_path / f"{side}.mha" for side in ("fixed", "moving")]
+    pair = [np.float32(top * texture(shift) - 200) for top, shift in ((500, (0.0, 0.0, 0.0)), (1000, (1.3, -0.8, 0.6)))]
+    for path, array in zip(paths, pair, strict=True):
+        sitk.WriteImage(image_of(array), path)
+    settings = {"scales": [1], "affine_iterations": [1], "deformable_iterations": [1], "cc_kernel": 3}
+    settings |= {"affine_metric": "mi", "affine_lr": 0.03, "moments_init": "cof", "linear_method": "rigid"}
+    settings |= {"deformable_metric": "cc", "deformable_lr": 0.25, "smooth_warp_sigma": 0.5, "smooth_grad_sigma": 1.0}
+    engine = FireANTsEngine(**settings, deformable_method="none", seed=0, impact_levels=[], winsorize_mi=False)
+    held = []
+
+    def counted(loss, moved, fixed, *args):
+        held.append((float(fixed.min()), float(fixed.max())))
+        raise InterruptedError
+
+    monkeypatch.setattr(fireants_sampled, "_counted", counted)
+    with pytest.raises(InterruptedError):
+        engine.register_sampled(*paths, None, None, -1, tmp_path / "work", tmp_path / "field.mha", 16)
+    assert held[0][0] == pytest.approx(pair[0].min() / pair[1].max(), abs=0.02)
+
+
 #: A warp the deformable stages start from, in voxels: at zero the fixed image is read exactly at its voxels, where
 #: the derivative of the interpolation is one-sided and its side the rounding's.
 def off_centres(size=SIZE) -> torch.Tensor:

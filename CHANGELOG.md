@@ -3,6 +3,24 @@
 Each version's section is the body of its GitHub Release. How a section is written:
 [Cutting a release](docs/source/development.md#cutting-a-release).
 
+## Unreleased
+
+### ✨ Features
+
+- `Resample(grid: ceil_nifti)`: lab2im's `resample_volume` to the voxel on a tilted case too.
+- `Resample(grid: faces, case_axis_first: true)`: on the way back, the case's spacing decides which axis is resampled
+  apart before the one asked for does.
+- IMPACT-Reg's FireANTs engine takes `winsorize_mi`: `false` leaves the images of a stage scored by mutual information to
+  FireANTs' own scaling.
+
+### 🐛 Bug Fixes
+
+- Under `placement: spread`, a copy `Flip` mirrors is cut on the case's own windows, mirrored: the network reads each
+  window mirrored. Where the padding is odd, or a start rounds to one side, the copy's windows sat a pixel aside.
+- A preset may set a key the app names among its `parameters`.
+- `Normalize` and `Standardize` refuse a case that holds NaN: its statistics are NaN, and the map came out empty without a
+  word.
+
 ## v1.9.2 (2026-12-28)
 
 ### 💥 Breaking changes

@@ -792,6 +792,7 @@ class OutputDataset(Dataset, NeedDevice):
             batch=False,
             sweep_axis=input_dataset.patch.get_sweep_axis(index_augmentation),
             placement=input_dataset.patch.placement,
+            mirrored=input_dataset.patch.mirrored(index_augmentation),
         )
 
     def _way_back(self, dataset: DatasetIter) -> list[_FinalizeStage]:
@@ -1960,6 +1961,7 @@ class OutputLayerDataset(OutputDataset):
             batch=False,
             sweep_axis=input_dataset.patch.get_sweep_axis(index_augmentation),
             placement=input_dataset.patch.placement,
+            mirrored=input_dataset.patch.mirrored(index_augmentation),
         )
 
 

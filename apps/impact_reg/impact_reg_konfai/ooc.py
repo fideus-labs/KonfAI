@@ -251,13 +251,16 @@ class OnesSource(RegionSource):
 
 
 class RescaledSource(RegionSource):
-    """``source`` clamped to ``[low, high]`` and rescaled to ``[0, top]``, box by box."""
+    """``source`` clamped to ``[low, high]`` and rescaled to ``[0, top]``, box by box; without ``low``, only scaled so
+    that ``high`` gives ``top``."""
 
-    def __init__(self, source: RegionSource, low: float, high: float, top: float) -> None:
+    def __init__(self, source: RegionSource, low: float | None, high: float, top: float) -> None:
         self.source, self.low, self.high, self.top = source, low, high, top
         self.shape, self.channels, self.device = source.shape, source.channels, source.device
 
     def _rescaled(self, values: torch.Tensor) -> torch.Tensor:
+        if self.low is None:
+            return values.mul_(self.top / self.high)
         values = values.clamp_(self.low, self.high)
         return values.sub_(self.low).mul_(self.top / max(self.high - self.low, 1e-12))
 

@@ -26,7 +26,8 @@ from typing import cast
 import numpy as np
 import pytest
 import torch
-from konfai.data.augmentation import DataAugmentationsList, Rotate
+from konfai.data import transform
+from konfai.data.augmentation import DataAugmentationsList, Flip, Permute, Rotate
 from konfai.data.materialize import CaseMaterializer
 from konfai.data.patching import (
     Accumulator,
@@ -1246,6 +1247,95 @@ def test_a_patch_places_on_the_stride_unless_told_and_carries_its_placement(stre
     )
     assert manager.patch is not patch and manager.patch.placement == "spread"
     assert [s[1].start for s in manager.patch.get_patch_slices()] == [0, 57, 115, 172]
+
+
+@pytest.mark.parametrize("combine_cls", [Gaussian, GaussianFloat16])
+def test_a_mirrored_copy_is_cut_on_the_case_s_windows_mirrored(streaming_dataset_stub, monkeypatch, combine_cls):
+    """Under ``spread``, a copy ``Flip`` mirrors gives what mirroring each window gives, where the padding is odd (11
+    voxels under a patch of 16) and the starts round to one side (0, 4 and 7 on 17 voxels): the network, which weighs
+    a pixel by its place in the window, reads the same windows, and each answer keeps its blend weight."""
+    monkeypatch.setenv("KONFAI_STATE", "PREDICTION")
+    copies = DataAugmentationsList(nb=3, data_augmentations={})
+    flip = Flip(f_prob=[1, 1])
+    flip.load(1.0)
+    copies.data_augmentations = [flip]
+    volume = torch.randn(1, 11, 17)
+    manager = DatasetManager(
+        index=0,
+        group_src="CT",
+        group_dest="CT",
+        name="CASE_000",
+        dataset=cast(Dataset, streaming_dataset_stub(volume.numpy())),
+        patch=DatasetPatch(patch_size=[16, 10], overlap=0.5, pad_value=0, placement="spread"),
+        transforms=[],
+        data_augmentations_list=[copies],
+    )
+    patch, combine = manager.patch, combine_cls()
+    combine.set_patch_config([16, 10], blend_overlap(0.5, [16, 10]))
+    ramp = torch.arange(160.0).reshape(1, 16, 10) / 160
+
+    def blended(source: torch.Tensor, a: int, network) -> torch.Tensor:
+        accumulator = Accumulator(
+            patch.get_patch_slices(a), [16, 10], combine, batch=False, placement="spread", mirrored=patch.mirrored(a)
+        )
+        for index in range(patch.get_size(a)):
+            accumulator.add_layer(index, network(patch.get_data(source, index, a, True)))
+        return accumulator.assemble()
+
+    assert [patch.mirrored(a) for a in range(4)] == [(), (0,), (1,), (0, 1)]
+    for a, dims in enumerate([[1], [2], [1, 2]], start=1):
+        copy = blended(volume.flip(dims), a, lambda window: window * ramp).flip(dims)
+        windows = blended(volume, 0, lambda window, dims=dims: (window.flip(dims) * ramp).flip(dims))
+        torch.testing.assert_close(copy, windows, rtol=0, atol=1e-2 if combine_cls is GaussianFloat16 else 1e-6)
+
+
+def test_the_axes_a_copy_mirrors_follow_a_swap_and_leave_out_a_draw_of_another_group(streaming_dataset_stub):
+    """A mirror along the first axis, then a swap of the first two: the windows are mirrored along the second. A draw
+    kept to another group mirrors none of this one's."""
+    for group, want in (("CT", (1,)), ("MASK", ())):
+        copies = DataAugmentationsList(nb=1, data_augmentations={})
+        flip, swap = Flip(f_prob=[1, 0, 0]), Permute(prob_permute=[1, 0])
+        flip.load(1.0)
+        swap.load(1.0)
+        flip.groups = ["CT"]
+        copies.data_augmentations = [flip, swap]
+        manager = DatasetManager(
+            index=0,
+            group_src="CT",
+            group_dest=group,
+            name="CASE_000",
+            dataset=cast(Dataset, streaming_dataset_stub(np.zeros((1, 5, 6, 7), dtype=np.float32))),
+            patch=DatasetPatch(patch_size=[4, 4, 4], overlap=0.5, placement="spread"),
+            transforms=[],
+            data_augmentations_list=[copies],
+        )
+        assert manager.shapes[1] == [6, 5, 7]
+        assert manager.patch.mirrored(1) == want
+
+
+@pytest.mark.parametrize(
+    ("after", "want"),
+    [(transform.TensorCast("float32"), (2,)), (transform.Permute("1|0|2"), ()), (transform.Squeeze(dim=1), ())],
+)
+def test_an_expanded_copy_past_a_transform_that_changes_its_grid_mirrors_the_case_no_more(
+    streaming_dataset_stub, after, want
+):
+    flip = Flip(f_prob=[0, 0, 1])
+    flip.load(1.0)
+    manager = DatasetManager(
+        index=0,
+        group_src="CT",
+        group_dest="CT",
+        name="CASE_000",
+        dataset=cast(Dataset, streaming_dataset_stub(np.zeros((1, 1, 11, 17), dtype=np.float32))),
+        patch=DatasetPatch(
+            patch_size=[10] * (2 if isinstance(after, transform.Squeeze) else 3), overlap=0.5, placement="spread"
+        ),
+        transforms=[transform.Expand(nb=1), flip, after],
+        data_augmentations_list=[],
+    )
+    assert manager.patch.mirrored(1) == want
+    assert manager.patch.get_patch_slices(1)
 
 
 @pytest.mark.parametrize("placement", ["end", "spread"])
