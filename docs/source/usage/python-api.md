@@ -1,4 +1,4 @@
-# KonfAI in Python
+# Python API
 
 The four commands are Python functions: `konfai.transform` (and `konfai.plan_transform`, which only plans),
 `konfai.evaluate`, `konfai.predict` and `konfai.train`. They build the same config a YAML file would hold and

@@ -1,13 +1,6 @@
-# Development and contributing
+# Development
 
-Read this page before your first change to KonfAI or its docs. It covers the
-environment setup, the test and lint gates, the commit and PR rules, a map of
-the repository, the guidelines for examples and documentation, and the release
-procedure. The recommended path uses [Pixi](https://pixi.sh), which manages
-Python packages, system libraries, and task runners in a single reproducible
-environment.
-
-Run every command on this page from the root of a cloned KonfAI checkout.
+How to set up KonfAI from its source, test a change and send it. Run every command from the root of a clone.
 
 ## Prerequisites
 
@@ -75,16 +68,23 @@ Run tasks with `pixi run <task>`:
 
 Always run `pixi run check` before pushing or opening a PR.
 
-## pip fallback
-
-If Pixi is unavailable, use an editable pip install:
+## Without Pixi
 
 ```bash
-pip install -e ".[dev]"
+python -m pip install -e ".[imaging,dev]"
 pytest tests/
 ruff check konfai konfai-apps/konfai_apps konfai-mcp/konfai_mcp konfai-studio/konfai_studio apps tests examples benchmarks docs
 ruff format konfai konfai-apps/konfai_apps konfai-mcp/konfai_mcp konfai-studio/konfai_studio apps tests examples benchmarks docs
 ```
+
+To work on an app of the repository (`apps/impact_seg`, `apps/impact_synth`, `apps/impact_reg`, `apps/mrsegmentator`,
+`apps/totalsegmentator`), install it with the two packages it needs, from the same clone:
+
+```bash
+python -m pip install -e . -e konfai-apps -e apps/impact_seg
+```
+
+A released app only accepts the `konfai` and `konfai-apps` of its own version.
 
 ## Pre-commit hooks
 
@@ -214,6 +214,25 @@ ReadTheDocs and the CI docs job install, and the `[dev]` extra carries the same
 list. The `make` route writes to `docs/build/html/`; the live-reload task
 (`dev-docs`) serves from `docs/_build/html/`.
 
+### The pictures of the gallery
+
+`docs/scripts/generate_visual_gallery.py` writes the transforms and the augmentations, `generate_scale_gallery.py` the
+large image (`--root <root> --output <folder>`, with the case as `<root>/822175/Volume.ome.zarr` and `Mask.ome.zarr`), and
+`generate_registration_proof_gallery.py` the registration. On a public case:
+
+```bash
+hf download VBoussot/konfai-demo Segmentation/1PC006/CT.mha \
+  --repo-type dataset --local-dir /tmp/konfai-doc-gallery
+pixi run --environment dev python docs/scripts/generate_visual_gallery.py \
+  --input /tmp/konfai-doc-gallery/Segmentation/1PC006/CT.mha \
+  --slice-index 49 \
+  --transforms-dir /tmp/konfai-doc-gallery/transforms \
+  --augmentations-dir /tmp/konfai-doc-gallery/augmentations
+```
+
+Without the two output folders, the script overwrites `docs/source/_static/gallery/`. This case is not the one of the
+published pictures: `_static/apps/ASSET_PROVENANCE.md` records theirs, with their hashes.
+
 ### Documentation style
 
 Documentation should stay aligned with the codebase, examples, and tests. When
@@ -225,8 +244,22 @@ updating the docs:
 - avoid documenting private helpers unless they are essential extension points
 - update cross-links when you rename or move pages, and add the old URL to
   `_REDIRECTS` in `docs/source/conf.py` so it keeps resolving
-- the site is small (about thirty pages): extend an existing page before
-  adding one, and give every published number the script that produced it
+- extend an existing page before adding one, say each thing on one page only,
+  and give every published number the script that produced it
+
+(reproduce-the-numbers)=
+## Reproduce the performance numbers
+
+The scripts in [`benchmarks/`](https://github.com/fideus-labs/KonfAI/tree/main/benchmarks) measure every performance
+number of this documentation again.
+
+- **Reading by region**: `python benchmarks/bench_streaming.py --gib 16 --budget 1` writes a 16 GiB image, runs a
+  `TRANSFORM` on it with a budget of 1 GiB, and prints the peak memory and the time. `--gib 4`, the default, is faster.
+- **Apps**: `benchmarks/perf/bench_apps.py` measures an app and the original tool on the same cases, listed in a manifest
+  (`apps_manifest.example.json`). The weights, the original tools and the cases are not in the repository.
+- **Protocol**, for `benchmarks/perf/`: a benchmark refuses to run on a busy machine (`--force` runs it anyway, with a
+  warning). It records the commit, the versions, the hardware and the power profile. The time is the median of three runs
+  after a warm-up (one run for the apps), and the memory is the peak of all the processes together.
 
 ## Packaging and release
 

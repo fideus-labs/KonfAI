@@ -8,7 +8,7 @@ KonfAI documentation
        <div class="kf-start-intro">
          <p class="kf-eyebrow">KonfAI documentation</p>
          <h2 class="kf-start-title">Run a model.<br><em>Build a workflow.</em></h2>
-         <p class="kf-lede">Medical-image segmentation, synthesis and registration. Start with a published app or build a reproducible workflow around your own model.</p>
+         <p class="kf-lede">Medical-image segmentation, synthesis and registration. Run a published app on your images, or train your own model from a YAML file.</p>
          <div class="kf-cta">
            <a class="kf-btn kf-btn-primary" href="usage/apps.html">Run your first app <span aria-hidden="true">→</span></a>
            <a class="kf-btn kf-btn-ghost" href="overview.html">The big picture</a>
@@ -33,21 +33,21 @@ KonfAI documentation
          </a></li>
          <li><a class="kf-nextcard kf-h-steel" href="quickstart.html" aria-labelledby="task-train">
            <span class="intent">First experiment</span>
-           <h3 id="task-train">Train, predict, evaluate</h3>
-           <p>Complete a small CPU experiment with generated data and verified outputs.</p>
+           <h3 id="task-train">Try a training</h3>
+           <p>Train, predict and evaluate on one CPU in about a minute, with nothing to download.</p>
            <span class="go">Follow the quickstart <span aria-hidden="true">→</span></span>
          </a></li>
-         <li><a class="kf-nextcard kf-h-violet" href="usage/adopting-konfai.html" aria-labelledby="task-model">
+         <li><a class="kf-nextcard kf-h-violet" href="getting-started/your-data.html" aria-labelledby="task-own">
+           <span class="intent">Your own images</span>
+           <h3 id="task-own">Train on your own images</h3>
+           <p>From a folder of images and a folder of masks to a trained model and its scores.</p>
+           <span class="go">Use your images <span aria-hidden="true">→</span></span>
+         </a></li>
+         <li><a class="kf-nextcard kf-h-teal" href="usage/adopting-konfai.html" aria-labelledby="task-model">
            <span class="intent">Your own model</span>
            <h3 id="task-model">Bring an existing model</h3>
-           <p>Use a PyTorch or MONAI model, or transfer compatible pretrained weights.</p>
-           <span class="go">Adopt KonfAI <span aria-hidden="true">→</span></span>
-         </a></li>
-         <li><a class="kf-nextcard kf-h-teal" href="usage/making-data.html" aria-labelledby="task-data">
-           <span class="intent">Data preparation</span>
-           <h3 id="task-data">Prepare a dataset</h3>
-           <p>Resample, transform or combine volumes before your next experiment.</p>
-           <span class="go">Prepare your data <span aria-hidden="true">→</span></span>
+           <p>Use a PyTorch or MONAI model and your own loss, then share it as one command.</p>
+           <span class="go">Bring your model <span aria-hidden="true">→</span></span>
          </a></li>
          <li><a class="kf-nextcard kf-h-steel" href="usage/registration.html" aria-labelledby="task-registration">
            <span class="intent">Image registration</span>
@@ -55,14 +55,14 @@ KonfAI documentation
            <p>Choose an IMPACT-Reg preset and register a moving image to a fixed image.</p>
            <span class="go">Use IMPACT-Reg <span aria-hidden="true">→</span></span>
          </a></li>
-         <li><a class="kf-nextcard kf-h-violet" href="usage/studio.html" aria-labelledby="task-studio">
-           <span class="intent">Interactive workflows</span>
-           <h3 id="task-studio">Work through a conversation</h3>
-           <p>Inspect data, run jobs and view their results with Studio and the MCP server.</p>
-           <span class="go">Open the Studio guide <span aria-hidden="true">→</span></span>
+         <li><a class="kf-nextcard kf-h-violet" href="usage/making-data.html" aria-labelledby="task-data">
+           <span class="intent">Data preparation</span>
+           <h3 id="task-data">Prepare a dataset</h3>
+           <p>Resample, transform or combine images before your next experiment.</p>
+           <span class="go">Prepare your data <span aria-hidden="true">→</span></span>
          </a></li>
        </ul>
-       <p class="kf-start-client">Already using an MCP client? <a href="usage/mcp.html">Connect the MCP server</a>. A result to check? <a href="usage/scout.html">Inspect it with Scout</a>.</p>
+       <p class="kf-start-client">Prefer a chat? <a href="usage/studio.html">Open KonfAI Studio</a>, or <a href="usage/mcp.html">connect your AI assistant</a>. A result to check? <a href="usage/scout.html">Inspect it with Scout</a>.</p>
      </section>
      <section class="kf-docindex">
        <div class="dhead"><h2>Keep these nearby</h2><span>Settings, examples and answers</span></div>
@@ -82,74 +82,83 @@ KonfAI documentation
    :caption: Get started
    :hidden:
 
-   The big picture <overview>
-   Installation <getting-started/installation>
-   Run your first app <usage/apps>
-   Your first experiment <quickstart>
+   overview
+   getting-started/installation
+   usage/apps
+   quickstart
+   getting-started/your-data
 
 .. toctree::
    :maxdepth: 1
    :caption: Configuration
    :hidden:
 
-   How a config works <config_guide/index>
-   Training <config_guide/training>
-   Prediction <config_guide/prediction>
-   Evaluation <config_guide/evaluation>
-   Transform <config_guide/transform>
+   config_guide/index
+   config_guide/training
+   config_guide/prediction
+   config_guide/evaluation
+   config_guide/transform
+   config_guide/training-runs
+   config_guide/details
 
 .. toctree::
    :maxdepth: 1
    :caption: Guides
    :hidden:
 
-   Prepare a dataset <usage/making-data>
-   Bring your own model <usage/adopting-konfai>
-   Register two images <usage/registration>
-   Large images <usage/large-images>
-   Package an app <usage/packaging-apps>
+   usage/making-data
+   usage/registration
+   usage/large-images
+   usage/adopting-konfai
+   usage/custom-models
+   usage/external-tools
+   usage/packaging-apps
+   usage/docker
 
 .. toctree::
    :maxdepth: 1
    :caption: Tools
    :hidden:
 
-   KonfAI Studio <usage/studio>
-   KonfAI Scout <usage/scout>
-   MCP server <usage/mcp>
+   usage/studio
+   usage/scout
+   usage/mcp
 
 .. toctree::
    :maxdepth: 1
    :caption: Examples
    :hidden:
 
-   All examples <examples/index>
-   Results on real data <examples/visual-gallery>
-   Segmentation <examples/segmentation>
-   Synthesis <examples/synthesis>
-   Registration <examples/registration>
-   Transform <examples/transform>
+   examples/index
+   examples/visual-gallery
+   examples/segmentation
+   examples/synthesis
+   examples/registration
+   examples/transform
 
 .. toctree::
    :maxdepth: 1
    :caption: Reference
    :hidden:
 
-   CLI <reference/cli>
-   Python API <usage/python-api>
-   Models <reference/components/models>
-   Losses and metrics <reference/components/losses-metrics>
-   Transforms <reference/components/transforms>
-   Storage formats <reference/components/storage-backends>
-   App server HTTP API <reference/app-server-api>
-   Glossary <reference/glossary>
-   Troubleshooting <troubleshooting>
+   reference/cli
+   reference/environment
+   usage/python-api
+   reference/components/models
+   reference/components/losses-metrics
+   reference/components/transforms
+   reference/components/storage-backends
+   reference/streaming
+   reference/app-bundle
+   reference/app-sessions
+   reference/app-server-api
+   reference/glossary
+   troubleshooting
 
 .. toctree::
    :maxdepth: 1
    :caption: Contribute
    :hidden:
 
-   Extending KonfAI <usage/custom-models>
-   API reference <reference/api/index>
-   Development <development>
+   reference/api/index
+   development
