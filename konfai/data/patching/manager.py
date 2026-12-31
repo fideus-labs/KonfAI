@@ -144,6 +144,8 @@ def _covers(region: tuple[slice, ...], target: tuple[slice, ...]) -> bool:
 #: landing and the plan's walks are a few dozen; training adds the states each epoch's draws hand the stages after
 #: them. An entry is a shape and a few attributes' text, so the bound is on count: a case's few kilobytes at most.
 FOLDS_KEPT = 256
+#: The localities whose output pixels sit where the input's do.
+_ON_THE_SAME_GRID = (LocalityKind.POINTWISE, LocalityKind.HALO, LocalityKind.GLOBAL_STAT, LocalityKind.SLAB)
 #: What a stage's shape fold records of the case for its later folds: a ``Crop``'s box, and the mark of an empty one.
 _CASE_FACTS = ("box", "boxempty")
 #: What a stage records for its inverse alone, beside the geometry.
@@ -399,12 +401,12 @@ class DatasetManager:
             self._adopt_case_facts(foldings[index], attributes[index])
             self.cache_attributes.append(attributes[index])
             self.shapes.append(list(shapes[index]))
-            self.patch.load(list(shapes[index]), index + 1, self._mirrored(self._expand_post, index))
+            self.patch.load(list(shapes[index]), index + 1, self._mirrored(self._expand_post, index, attributes[index]))
         self.total_augmentations = expand.nb
 
-    def _mirrored(self, stages: Iterable[Any], a: int) -> set[int]:
+    def _mirrored(self, stages: Iterable[Any], a: int, attribute: Attribute) -> set[int]:
         """The axes the draws among ``stages`` mirror copy ``a`` along, followed through those that reorder the axes: two
-        mirrors of an axis are none."""
+        mirrors of an axis are none, and past a transform that changes the grid the copy is no mirror of the case."""
         axes: set[int] = set()
         for stage in stages:
             if isinstance(stage, DataAugmentation):
@@ -412,6 +414,8 @@ class DatasetManager:
                 if remap is not None:
                     axes = {axis for axis, (source, mirrored) in enumerate(remap) if (source in axes) != mirrored}
                 axes ^= stage.mirrored(self.index, a)
+            elif stage.patch_locality(attribute).kind not in _ON_THE_SAME_GRID:
+                axes = set()
         return axes
 
     def _draw_augmentation_lists(self, reset_state: bool) -> None:
@@ -448,7 +452,7 @@ class DatasetManager:
                 self._adopt_case_facts(foldings[it], caches_attribute[it])
                 self.cache_attributes.append(caches_attribute[it])
                 self.shapes.append(s)
-                self.patch.load(s, i, self._mirrored(reached, it))
+                self.patch.load(s, i, self._mirrored(reached, it, caches_attribute[it]))
                 i += 1
             self.total_augmentations += data_augmentations.nb
 

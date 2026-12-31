@@ -370,14 +370,18 @@ def test_a_spacing_stored_in_float32_counts_as_its_decimal(rule: str, stored: fl
 
 def test_the_ceil_nifti_grid_counts_a_tilted_case_on_the_affine_of_its_nifti(tmp_path) -> None:
     """192 pixels of 1 mm along a tilted axis are 192.00001 of them in float32, and lab2im lays 193 (MRART's scans);
-    the case read from that NIfTI, whose axes ITK normalizes, has the same count."""
+    the case read from that NIfTI, whose axes ITK normalizes, has the same count. So has a case whose axes are not
+    orthogonal, which ITK writes as the nearest ones that are."""
     sitk = pytest.importorskip("SimpleITK")
     size, more = np.array([192, 256, 256]), 0
-    for turns in ((10, 5, -3), (-4, 8, 12), (7, -11, 2), (3, 9, -3), (0, 0, 0)):
+    for *turns, lean in ((10, 5, -3, 0), (-4, 8, 12, 0), (7, -11, 2, 0), (3, 9, -3, 0), (0, 0, 0, 0), (0, 0, 0, 0.5)):
         (sx, sy, sz), (cx, cy, cz) = np.sin(np.deg2rad(turns)), np.cos(np.deg2rad(turns))
         about = ([[1, 0, 0], [0, cx, -sx], [0, sx, cx]], [[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
         header = geometry([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
-        header["Direction"] = (np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]]) @ about[1] @ about[0]).flatten()
+        about += ([[1, lean, 0], [0, 1, 0], [0, 0, 1]],)
+        header["Direction"] = (
+            np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]]) @ about[1] @ about[0] @ about[2]
+        ).flatten()
         image = sitk.Image(size.tolist(), sitk.sitkUInt8)
         image.SetDirection(header.get_np_array("Direction").tolist())
         sitk.WriteImage(image, tmp_path / "case.nii")

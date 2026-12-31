@@ -26,6 +26,7 @@ from typing import cast
 import numpy as np
 import pytest
 import torch
+from konfai.data import transform
 from konfai.data.augmentation import DataAugmentationsList, Flip, Permute, Rotate
 from konfai.data.materialize import CaseMaterializer
 from konfai.data.patching import (
@@ -1310,6 +1311,31 @@ def test_the_axes_a_copy_mirrors_follow_a_swap_and_leave_out_a_draw_of_another_g
         )
         assert manager.shapes[1] == [6, 5, 7]
         assert manager.patch.mirrored(1) == want
+
+
+@pytest.mark.parametrize(
+    ("after", "want"),
+    [(transform.TensorCast("float32"), (2,)), (transform.Permute("1|0|2"), ()), (transform.Squeeze(dim=1), ())],
+)
+def test_an_expanded_copy_past_a_transform_that_changes_its_grid_mirrors_the_case_no_more(
+    streaming_dataset_stub, after, want
+):
+    flip = Flip(f_prob=[0, 0, 1])
+    flip.load(1.0)
+    manager = DatasetManager(
+        index=0,
+        group_src="CT",
+        group_dest="CT",
+        name="CASE_000",
+        dataset=cast(Dataset, streaming_dataset_stub(np.zeros((1, 1, 11, 17), dtype=np.float32))),
+        patch=DatasetPatch(
+            patch_size=[10] * (2 if isinstance(after, transform.Squeeze) else 3), overlap=0.5, placement="spread"
+        ),
+        transforms=[transform.Expand(nb=1), flip, after],
+        data_augmentations_list=[],
+    )
+    assert manager.patch.mirrored(1) == want
+    assert manager.patch.get_patch_slices(1)
 
 
 @pytest.mark.parametrize("placement", ["end", "spread"])

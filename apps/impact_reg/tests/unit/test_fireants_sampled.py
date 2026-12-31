@@ -895,8 +895,9 @@ def test_without_winsorize_mi_a_box_is_on_the_pair_s_scale(tmp_path, monkeypatch
     from impact_reg_konfai.models.fireants import FireANTsEngine
 
     paths = [tmp_path / f"{side}.mha" for side in ("fixed", "moving")]
-    for path, shift in zip(paths, ((0.0, 0.0, 0.0), (1.3, -0.8, 0.6)), strict=True):
-        sitk.WriteImage(image_of(np.float32(1000 * texture(shift) - 200)), path)
+    pair = [np.float32(top * texture(shift) - 200) for top, shift in ((500, (0.0, 0.0, 0.0)), (1000, (1.3, -0.8, 0.6)))]
+    for path, array in zip(paths, pair, strict=True):
+        sitk.WriteImage(image_of(array), path)
     settings = {"scales": [1], "affine_iterations": [1], "deformable_iterations": [1], "cc_kernel": 3}
     settings |= {"affine_metric": "mi", "affine_lr": 0.03, "moments_init": "cof", "linear_method": "rigid"}
     settings |= {"deformable_metric": "cc", "deformable_lr": 0.25, "smooth_warp_sigma": 0.5, "smooth_grad_sigma": 1.0}
@@ -910,7 +911,7 @@ def test_without_winsorize_mi_a_box_is_on_the_pair_s_scale(tmp_path, monkeypatch
     monkeypatch.setattr(fireants_sampled, "_counted", counted)
     with pytest.raises(InterruptedError):
         engine.register_sampled(*paths, None, None, -1, tmp_path / "work", tmp_path / "field.mha", 16)
-    assert held[0][0] < 0 < held[0][1] < 1
+    assert held[0][0] == pytest.approx(pair[0].min() / pair[1].max(), abs=0.02)
 
 
 #: A warp the deformable stages start from, in voxels: at zero the fixed image is read exactly at its voxels, where

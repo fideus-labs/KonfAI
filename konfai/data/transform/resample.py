@@ -217,8 +217,8 @@ GRID_RULES = ("faces", "zoom", "centers", "ceil", "ceil_nifti", "floor")
 def _nifti_axes(direction: np.ndarray, spacing: np.ndarray) -> np.ndarray:
     """The axes (columns, in mm) a NIfTI holds for a case, to the last bit of its float32. ITK normalizes the ones it
     reads: those are the multiples of the direction's columns, nearest the spacing, whose numbers are all float32. For
-    a direction that has none, the axes ITK writes: the orthogonal matrix nearest the direction
-    (``nifti_make_orthog_mat44``, there after one step), times the spacing."""
+    a direction that has none, or whose columns are not orthogonal, the axes ITK writes: the orthogonal matrix nearest
+    the direction (``nifti_make_orthog_mat44``), times the spacing."""
     single, double = np.float32, np.float64
     axis = range(len(spacing))
     lead = direction[np.abs(direction).argmax(axis=0), axis]  # the largest number of each column
@@ -227,15 +227,21 @@ def _nifti_axes(direction: np.ndarray, spacing: np.ndarray) -> np.ndarray:
     leads = (near + np.outer(halves, np.spacing(near)) / 2).astype(single)
     read = direction * (leads.astype(double) / lead)[:, None]
     exact = np.isclose(read, read.astype(single), rtol=1e-14, atol=0).all(axis=1)
-    if exact.any(axis=0).all():
+    if exact.any(axis=0).all() and np.allclose(direction.T @ direction, np.eye(len(direction)), atol=1e-5):
         return read[exact.argmax(axis=0), :, axis].T.astype(single)
     axes = direction.T.astype(single)
     axes *= (1 / np.sqrt((axes * axes).sum(axis=1).astype(double)))[:, None].astype(single)
-    back = np.linalg.inv(axes.astype(double)).T.astype(single)
-    sums = [[single(abs(m.astype(double)).sum(axis=k).max()) for k in (0, 1)] for m in (axes, back)]
-    sizes = [single(np.sqrt(double(rows * columns))) for rows, columns in sums]
-    gain = single(np.sqrt(double(sizes[1] / sizes[0])))
-    return (single(0.5) * (gain * axes + single(1 / double(gain)) * back)).T * spacing.astype(single)
+    moved, steps = 1.0, 0
+    while moved >= 3e-6 and steps < 100:
+        back = np.linalg.inv(axes.astype(double)).T.astype(single)
+        gain = single(1)
+        if moved > 0.3:  # far from orthogonal still: scaled first
+            sums = [[single(abs(m.astype(double)).sum(axis=k).max()) for k in (0, 1)] for m in (axes, back)]
+            sizes = [single(np.sqrt(double(rows * columns))) for rows, columns in sums]
+            gain = single(np.sqrt(double(sizes[1] / sizes[0])))
+        last, axes = axes, single(0.5) * (gain * axes + single(1 / double(gain)) * back)
+        moved, steps = abs(axes.astype(double) - last).sum(), steps + 1
+    return axes.T * spacing.astype(single)
 
 
 class _RuleGrid(_DerivedGrid):
