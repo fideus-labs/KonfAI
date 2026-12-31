@@ -41,7 +41,7 @@ Every published preset declares its cost, so every run is sized. A preset that d
      the fixed mask does not reach gets a zero field without running. The two fields are composed on the native grid.
 
 Only presets with a stage worth refining locally have a tile pass: `Elastix#rigid_bspline`,
-`ConvexAdam#composite`, `ConvexAdam#impact_cbct` and the FireANTs presets. The others stop after the global pass:
+`ConvexAdam#composite`, `ConvexAdam#impact_cbct` and the FireANTs presets. The others have none, and refuse `tiled`:
 `Elastix#rigid`, `ConvexAdam#coarse`, `Elastix#impact_static`, whose features are computed at a few millimeters
 anyway, and `ConvexAdam#impact_mrct`, whose organ-level features need the whole image around them.
 

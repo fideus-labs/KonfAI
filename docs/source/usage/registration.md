@@ -1,4 +1,4 @@
-# Register two images with IMPACT-Reg
+# Register two images
 
 IMPACT-Reg aligns a **moving** image to a **fixed** image using a published registration
 preset. The fixed image defines the output grid. This guide runs an existing preset;
@@ -54,17 +54,38 @@ impact-reg-konfai apply \
   --labels -o ./WarpedLabels
 ```
 
-## Large images and output resolution
+`--fill` is the value of the moved image where the moving image has no data: `0` by default, `--fill -1000` for a CT.
 
-A pair that fits the device registers whole. A larger one registers at native resolution,
-by boxes read as the engine needs them. The outputs are on the fixed grid in either case.
-`--out-of-core` chooses the route yourself: see the large-image guide below.
+## Large images and microscopy
 
-`--fill` is the value of the moved image where the transform leaves the moving image: `0`
-by default, `--fill -1000` for a CT.
+The command is the same. For two OME-Zarr stores:
 
-Loading the moved image and ensemble fields into Slicer requires memory for those
-volumes, even when the registration itself read boxes.
+```bash
+impact-reg-konfai register FireANTs#syn \
+  -f ./fixed.ome.zarr -m ./moving.ome.zarr \
+  -o ./Registration --gpu 0
+```
+
+- **Resolution.** The result is on the full grid of the fixed image, `Moved.ome.zarr` with its pyramid. A pair that fits on
+  the card is registered whole. A larger one is registered at full resolution too, by reading only the pieces it needs.
+- **Units.** Pixel sizes written in micrometres in the store are read as such.
+- **Presets.** Start with `FireANTs#syn`. `Elastix#rigid_bspline` and `ConvexAdam#composite` are faster. The `impact` presets
+  use networks trained on medical images.
+
+Measured on a mouse brain at 40 µm, 514 × 1331 × 1775 pixels, registered in tiles on a card of 24 GB:
+
+| Preset | Time |
+| --- | --- |
+| `Elastix#rigid_bspline` | 7 min 15 s |
+| `ConvexAdam#composite` | 9 min 40 s |
+| `FireANTs#syn` | 48 min |
+
+Plan 25 to 39 GB of memory at that size, and under 17 GB for the same brain at 80 µm. On disk, the transform alone took
+29 GB, and the temporary files up to 78 GB. `register` checks the free space before it
+starts; `--tmp-dir` puts the temporary files on a larger disk.
+
+The [large-image guide](https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/large-images.md) explains the
+routes and how to choose one with `--out-of-core`.
 
 ## Combine several presets
 
@@ -77,8 +98,6 @@ Field disagreement measures variation between those registrations, not registrat
 
 - [Presets](https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/presets.md):
   choose an engine and feature model for your image pair.
-- [Large images](https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/large-images.md):
-  the routes, what each engine does on them and the memory they take.
 - [Parameters](https://github.com/fideus-labs/KonfAI/blob/main/apps/impact_reg/docs/parameters.md):
   change a preset with `--set`.
 - [IMPACT-Reg notebook](https://github.com/fideus-labs/KonfAI/blob/main/examples/ImpactReg/register_demo.ipynb):

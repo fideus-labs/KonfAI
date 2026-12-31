@@ -1,4 +1,4 @@
-# Registration Example
+# Registration
 
 This example trains a small deformable registration baseline and measures how much of a known
 deformation it recovers. It shows how KonfAI wires a two-input model and scores its warped output

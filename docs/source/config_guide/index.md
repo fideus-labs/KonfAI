@@ -1,26 +1,137 @@
-# Configuration
+# How a config works
 
-A KonfAI config is YAML that says which Python objects to build and how they connect. This page gives the
-rules every config file follows; each workflow then has its own page.
+A KonfAI config is a YAML file that describes one step of an experiment. Each command reads one file, and each page of
+this section gives the keys of one file.
 
 ## Four files, four commands
 
-Each workflow has one file with one root key:
-
-| Command | File | Root key | Writes |
+| Command | File | First key | Writes |
 | --- | --- | --- | --- |
 | `konfai TRAIN` / `RESUME` | `Config.yml` | `Trainer:` | `Checkpoints/<train_name>/`, `Statistics/<train_name>/` |
 | `konfai PREDICTION` | `Prediction.yml` | `Predictor:` | `Predictions/<train_name>/` |
 | `konfai EVALUATION` | `Evaluation.yml` | `Evaluator:` | `Evaluations/<train_name>/Metric_*.json` |
-| `konfai TRANSFORM` | `Transform.yml` | `Transformer:` | wherever each `Write:` points; logs in `Transforms/<name>/` |
+| `konfai TRANSFORM` | `Transform.yml` | `Transformer:` | the folder each `Write:` names, logs in `Transforms/<name>/` |
 
-The model workflows share a workspace named by `train_name`, so use the same `train_name` in the files of
-one experiment. Read {doc}`training` first; {doc}`transform` can be read on its own.
+`train_name` names the experiment: write the same one in its three files. {ref}`what-a-run-writes` lists the files of
+each folder.
+
+## The main blocks
+
+A training config has four blocks:
+
+```yaml
+Trainer:
+  train_name: MY_RUN
+  epochs: 100
+  Model:                       # the network, its losses and its optimizer
+    classpath: default|UNet.yml
+  Dataset:                     # which images, and how they are prepared
+    dataset_filenames: [./Dataset:mha]
+    Patch:                     # the piece of image the network sees
+      patch_size: [1, 256, 256]
+    batch_size: 8
+```
+
+- **`Model`** picks a network with `classpath` and holds its arguments, its losses (`outputs_criterions`) and its
+  `optimizer`. See {doc}`training`.
+- **`Dataset`** names the folder of images, the images to read in each case and the transforms applied to them. It is
+  the same block in the four files, described below.
+- **`Patch`**, inside `Dataset`, gives `patch_size` in the order `[z, y, x]`. `[1, 256, 256]` is a 2D slice,
+  `[96, 96, 96]` a 3D patch, and `0` takes the whole axis.
+
+`Prediction.yml` has the same `Model` and `Dataset` blocks, and says which outputs to write. `Evaluation.yml` has a
+`Dataset` and the metrics.
+
+## The `Dataset` block
+
+### Layout
+
+One folder per case, one file per *group*. A group is an image that every case has, such as its `CT` or its `SEG`; the
+file name is the group's name.
+
+```text
+Dataset/
+├── CASE_001/
+│   ├── CT.mha
+│   └── SEG.mha
+└── CASE_002/
+    ├── CT.mha
+    └── SEG.mha
+```
+
+{doc}`../getting-started/your-data` shows how to get there from a folder of images and a folder of masks. A DICOM series
+is a folder (`CASE_001/CT/*.dcm`), and so is an OME-Zarr store (`CASE_001/CT.ome.zarr/`).
+{doc}`../reference/components/storage-backends` lists the formats.
+
+### `dataset_filenames`
+
+A list of folders with their format: `./Dataset:mha`, `./Dataset:nii.gz`, `./DicomDataset:dicom`,
+`./OmeDataset:omezarr`.
+
+With several folders, a letter between the two says how their cases combine: `a` adds the cases, `i` keeps only the cases
+present in every folder. An evaluation reads the references and the predictions this way:
+
+```yaml
+dataset_filenames:
+- ./Dataset:a:mha
+- ./Predictions/MY_RUN/Dataset:i:mha
+```
+
+When your images do not follow the layout above, a
+{doc}`manifest file <../reference/components/storage-backends>` lists them one by one.
+
+### `groups_src` and `groups_dest`
+
+```yaml
+Dataset:
+  groups_src:
+    CT:                    # the file read in each case
+      groups_dest:
+        CT:                # the name the model and the losses use
+          transforms:      # applied in this order
+            Clip: {min_value: -1000, max_value: 1000}
+            Standardize: {inverse: false}
+          is_input: true   # given to the model
+    SEG:
+      groups_dest:
+        SEG:
+          transforms:
+            TensorCast: {dtype: int64}
+          is_input: false  # used by the losses only
+```
+
+One file can give several `groups_dest`, each with its own `transforms`. {doc}`../reference/components/transforms` lists
+the transforms.
+
+### `subset` and `validation`
+
+`subset` picks the cases to use, `validation` the cases held out of the training. Both take:
+
+- a list of case names, `[CASE_003, CASE_007]`;
+- a text file with one case name per line, `./cases.txt`, or `~./cases.txt` for every case but those;
+- a slice, `0:10`, or `0:-2` to leave the last two out;
+- a list mixing these.
+
+`validation` also takes a share: `0.2` holds out about 20 % of the data, at least one case, picked at random.
+`null` uses every case, and holds out none.
+
+## `classpath`
+
+`classpath` picks the class to build. Its arguments go under the class's name.
+
+| You write | Example | You get |
+| --- | --- | --- |
+| `default\|<Name>.yml` | `default\|UNet.yml` | a network of the {doc}`YAML catalogue <../reference/components/models>` |
+| a bare name | `Dice`, `Standardize`, `segmentation.UNet.UNet` | a component of KonfAI |
+| `module:Class` | `monai.losses:DiceLoss`, `Model:UNetpp5` | a class of an installed package, or of a `.py` file in the folder you run from |
+
+`konfai list model` prints the names KonfAI knows, and so do `transform`, `augmentation`, `criterion`, `reduction`,
+`scheduler` and `block`. {doc}`../usage/adopting-konfai` starts from your own model.
 
 ## How YAML becomes objects
 
-Each YAML key is a constructor argument. KonfAI reads the class's signature, takes each argument from the
-key of the same name, and builds nested objects the same way:
+Each key is an argument of a Python class. KonfAI reads the class's signature, takes each argument from the key of the
+same name, and builds the nested blocks the same way:
 
 ```{raw} html
 <figure class="kf-diagram">
@@ -37,206 +148,35 @@ key of the same name, and builds nested objects the same way:
 ```
 
 ```{note}
-**Running a config rewrites it.** Every default is written into the file, so after a run the file is the
-complete record of the experiment. A run that fails while building leaves the file as it was.
+**Running a config rewrites it**: every default is written into the file, so after a run the file records the whole
+experiment. A run that fails while it builds leaves the file as it was.
 ```
 
-So keys are the constructor's argument names, in `snake_case`. The values are converted to the argument's
-type: a number, a string, a list, a nested object. A few rules:
-
-- **A missing key takes its default.** `konfai <COMMAND> --init` writes every default into the file for you
-  to edit.
-- **`null` (or an empty value) means `None`**, which turns a feature off. It is never replaced by the default.
-  `Trainer: {}` (not an empty `Trainer:`) takes every default.
-- **A required key must be written**: the error names it (`missing required key '...OneHot.num_classes'`).
-- **A value of the wrong shape is refused**, with its path: a block where a number is expected, `2.5` for an
-  integer, a list for a single object.
-- **A key nothing reads is reported** with the closest valid name. `TRANSFORM` refuses it; the other
-  workflows warn, and refuse it when its value would be lost (`epoch: 20` beside `epochs`, or a key written one
-  level above the block that reads it).
+- A missing key takes its default, and an error names a required one.
+- `null`, or nothing after the colon, means "none": it turns the feature off.
+- A misspelled key is reported with the closest valid name.
 
 (config-discover)=
 ## Finding a component's arguments
 
-The tables in this documentation give the main arguments. For the complete list:
+- `konfai TRAIN --init` writes every key and its default into `Config.yml`, for you to edit.
+- `konfai TRAIN --check` lists every mistake of the file without running it. It needs
+  `pip install "konfai[check]"`.
+- Your editor can complete the keys as you type: {ref}`config-editor`.
 
-- run `konfai <COMMAND> --init`: the config is filled with every argument and its default;
-- run `konfai list <kind>` for the exact names;
-- let your editor complete them ({ref}`below <config-editor>`);
-- or read the class's `__init__`.
+(what-a-run-writes)=
+## What a run writes
 
-## `classpath`
-
-A `classpath` picks the class to build:
-
-```yaml
-Model:
-  classpath: segmentation.UNet.UNet
-```
-
-| Form | Example | Resolves to |
-| --- | --- | --- |
-| bare name | `Dice`, `Standardize`, `Flip` | KonfAI's package for that kind |
-| `module:Class` | `torch:nn:L1Loss`, `monai.losses:DiceLoss`, `Model:UNetpp5` | any importable module, including a `.py` file in the directory you run from |
-| `default\|<Name>.yml` | `default\|UNet.yml` | a model of KonfAI's YAML catalog |
-
-Where a bare name is looked up:
-
-| Kind | Package |
+| Folder | Files |
 | --- | --- |
-| criteria | `konfai.metric.measure` |
-| transforms | `konfai.data.transform`, then `konfai.data.augmentation` |
-| augmentations | `konfai.data.augmentation` |
-| models | `konfai.models.python` |
-| learning-rate schedulers | `torch.optim.lr_scheduler`, then `konfai.metric.schedulers` |
-| loss-weight schedulers | `konfai.metric.schedulers` |
-| `patch_combine` | `konfai.data.patching` |
-| reductions (`combine`, `Reduce`) | `konfai.data.reduction` |
+| `Checkpoints/<train_name>/` | the best model, named after its date, and `resume_latest.pt`, from which `RESUME` continues. `crash_*.pt` is saved when a run stops on an error |
+| `Statistics/<train_name>/` | the `Config.yml` that ran, `Train_0.txt` and `Validation_0.txt` (the cases of each side), `Seed.txt`, `log_0.txt`, and the TensorBoard curves in `tb/` |
+| `Predictions/<train_name>/` | `Dataset/<case>/` with the outputs, the `Prediction.yml` that ran, `Weights.json` (which checkpoint wrote each case), `Plan.json` (how the images were read) and `log_0.txt` |
+| `Evaluations/<train_name>/` | `Metric_TRAIN.json` with the scores, `Metric_VALIDATION.json` when the config holds cases out, the `Evaluation.yml` that ran and `log_0.txt` |
 
-Optimizers are `torch.optim` classes, named by `name`. A model's arguments go under its class name
-(`Trainer.Model.UNetpp5`); `@config("Key")` on a class moves them to `Key`. `examples/Synthesis` shows a
-local model (`Model.py`) and transform (`UnNormalize.py`). {doc}`../usage/custom-models` explains how to
-write your own.
+`log_0.txt` is the console output.
 
-A value written `default|...` in the code is a default the config can override: `train_name` defaults to
-`default|TRAIN_01`, meaning `TRAIN_01` unless you write another name.
+## Next
 
-## The `Dataset` block
-
-Every workflow reads its data through a `Dataset:` block. The keys below are shared; each workflow page lists
-its own (`batch_size`, `Patch`, `memory_budget`).
-
-### Layout
-
-One folder per case, one file per group:
-
-```text
-Dataset/
-├── CASE_001/
-│   ├── CT.mha
-│   └── SEG.mha
-└── CASE_002/
-    ├── CT.mha
-    └── SEG.mha
-```
-
-A DICOM series is a folder (`CASE_001/CT/*.dcm`), an OME-Zarr store a folder too (`CASE_001/CT.ome.zarr/`).
-Any format of {doc}`../reference/components/storage-backends` works.
-
-### `dataset_filenames`
-
-A list of `path`, `path:format` or `path:flag:format`:
-
-- `./Dataset:mha`, `./DicomDataset:dicom`, `./OmeDataset:omezarr`;
-- the flag `a` adds a dataset's cases to the others (union), `i` keeps only the cases present in all
-  (intersection): `./Predictions/TRAIN_01/Dataset:i:mha`;
-- a manifest of explicit entries, `./cases.yml:omezarr`, when the cases do not sit in the layout above (a
-  store in object storage, files from several folders): see
-  {doc}`../reference/components/storage-backends`.
-
-### `groups_src` and `groups_dest`
-
-```yaml
-Dataset:
-  groups_src:
-    CT:
-      groups_dest:
-        CT:
-          transforms:
-            Standardize:
-              lazy: false
-              mean: None
-              std: None
-              mask: None
-              inverse: false
-          is_input: true
-```
-
-`groups_src` names the groups read from disk. Each gives one or more tensors in `groups_dest`, each with its
-own `transforms`. `is_input: true` marks the model's inputs.
-
-### `subset` and `validation`
-
-Both take the same selectors:
-
-- a slice, `0:10` (`0:-2` counts from the end);
-- a case name, or a list of names;
-- a text file listing case names, one per line;
-- `~file.txt` to exclude the cases it lists;
-- a list mixing these.
-
-`subset` picks the cases to use, `validation` the ones held out for validation. A slice of `subset` counts on the
-cases every group holds, sorted by name: `0:5` keeps the first five of them. A slice of `validation` counts on the
-cases `subset` kept, in the run order. `validation` also takes a share, such as `0.2`: the last cases of the run
-order, at least one. `null` keeps all cases, or disables the split.
-
-Case-list files are read in UTF-8. With non-ASCII case names, run under a UTF-8 locale
-(`LC_ALL=C.UTF-8`).
-
-(config-editor)=
-## Completion in your editor
-
-Each config file has a JSON Schema, published with this documentation:
-`https://konfai.readthedocs.io/en/stable/schema/<File>.schema.json`, for `Config`, `Prediction`,
-`Evaluation` and `Transform`. `stable` matches the latest release; write `latest` if you run KonfAI from
-`main`, or the version you installed (`v1.9.0`). In VS Code, install the YAML extension by Red Hat and add
-to your settings:
-
-```json
-"yaml.schemas": {
-  "https://konfai.readthedocs.io/en/stable/schema/Config.schema.json": "**/Config.yml",
-  "https://konfai.readthedocs.io/en/stable/schema/Prediction.schema.json": "**/Prediction.yml",
-  "https://konfai.readthedocs.io/en/stable/schema/Evaluation.schema.json": "**/Evaluation.yml",
-  "https://konfai.readthedocs.io/en/stable/schema/Transform.schema.json": "**/Transform.yml"
-}
-```
-
-The editor then completes keys and the names of transforms, augmentations, losses and schedulers, shows each
-default, and underlines a misspelled key or a value of the wrong type. A model's own arguments and a class
-named as `module:Class` are not checked. For a file with another name, put
-`# yaml-language-server: $schema=<schema URL>` on its first line.
-
-Without an editor, `konfai TRAIN --check` (or `PREDICTION`, `EVALUATION`, `TRANSFORM`) lists every mistake
-at once, each with the nearest valid name. It needs `pip install 'konfai[check]'`; see {doc}`../reference/cli`.
-
-## Sharing a block between files
-
-`!include` writes, in place of a block, a block another file holds:
-
-```yaml
-Predictor:
-  Dataset: !include shared.yml#Predictor.Dataset
-```
-
-| Form | Example | Reads |
-| --- | --- | --- |
-| a path | `!include shared.yml`, `!include ../common/Dataset.yml` | the file, relative to the file that names it |
-| a path and a key | `!include shared.yml#Predictor.Dataset` | that block of the file |
-| a Hub file | `!include owner/name@v1.8.7:App/Prediction.yml#Predictor.Dataset` | that file of a Hugging Face model repository, at that revision |
-
-The block binds as if it were written in place. When a run rewrites the config, it keeps the `!include` line
-and not the block's content, so a default resolved inside the block is not recorded. An include stands for a
-block, not a single value, and one that closes a cycle is refused. A relative include inside a Hub file is
-read from the same repository at the same revision.
-
-A config archived as the record of a run (the `Prediction.yml` beside the predictions, the `Config.yml` kept
-with a training's statistics) holds the included block in place, so it stands alone.
-
-## When a key does not bind as expected
-
-- The root key must match the command (`Trainer:` for `TRAIN`).
-- Keys must be the constructor's argument names.
-- A local `classpath` module must be importable from the directory you run from.
-- The YAML nesting must follow the objects: a model's arguments under its class name.
-
-## Environment variables
-
-The CLI sets `KONFAI_config_file` (the config path) and `KONFAI_CONFIG_MODE` (`Done` to bind from the file,
-`Import` to build objects without reading it). Set both yourself only to build configurable classes
-outside the CLI, from a notebook or a test.
-
-## Next steps
-
-- {doc}`training`: every key of `Config.yml`.
-- {doc}`../reference/components/models`: how model outputs are named for losses and metrics.
-- {doc}`../usage/python-api`: the same workflows from Python, with the config as a dictionary.
+- {doc}`training`, {doc}`prediction`, {doc}`evaluation` and {doc}`transform`: every key of each file.
+- {doc}`details`: share a block between files, completion in the editor, what to check when a key does not work.

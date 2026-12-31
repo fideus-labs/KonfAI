@@ -1,24 +1,20 @@
-# Transform: the workflow that makes a dataset
+# Transform
 
-`konfai TRANSFORM` reads a dataset, applies a chain of transforms, and writes a
-dataset: it is the dataset-preparation workflow. Reach for it when what you
-need is data rather than a prediction or a score.
+`konfai TRANSFORM` prepares a dataset: it reads images, applies a list of transforms and writes new images. This example has
+two configs:
 
-This example has two configs, one for each direction in which the number of
-cases can change.
+| File | It makes |
+| --- | --- |
+| `Transform.yml` | one median image from six cases |
+| `Transform_expand.yml` | four random copies of each case |
 
-| File | Shape | What it builds |
-| --- | --- | --- |
-| `Transform.yml` | N → 1 | One median template from a cohort that does not share a grid |
-| `Transform_expand.yml` | 1 → N | Four drawn copies of every case |
-
-Everything runs on CPU in under a minute, on ~3.5 MB of synthetic data this
-directory generates. Nothing is downloaded.
+It runs on the CPU in about a minute, on images that a script writes. `Transform_demo.ipynb` runs it cell by cell.
 
 ## Run it
 
 ```bash
-pip install "konfai[imaging]"                     # make_dataset.py writes .mha through SimpleITK
+git clone https://github.com/fideus-labs/KonfAI.git
+cd KonfAI/examples/Transform
 python make_dataset.py                            # ./Raw/<case>/CT.mha, 6 cases
 
 konfai TRANSFORM --config Transform.yml --plan    # read the plan first
@@ -27,33 +23,24 @@ konfai TRANSFORM --config Transform.yml           # ./Template/template/CT_templ
 konfai TRANSFORM --config Transform_expand.yml    # ./Augmented/<case>_r01..r04/
 ```
 
-`--plan` does not write the dataset, but it is not read-only: it opens a region write on
-each destination and removes it, so the output store itself may be created.
+## Images that do not share a grid
 
-## What the cohort looks like, and why that matters
-
-`make_dataset.py` writes six volumes that agree on nothing: extents differ by
-a few voxels, spacings by up to 30%, origins by more than a voxel. A cohort as
-acquired usually looks like that, and `Reduce` refuses it as stored:
+The six images have different sizes, spacings and origins, as acquired images do. `Reduce` refuses to merge them as they are:
 
 ```text
 case 'CASE_001' lands on extent [44, 60, 52] where 'CASE_000' lands on [48, 56, 56]
 ```
 
-`Resample: {reference: ...}` puts every member on one named member's grid
-(extent, spacing, origin and direction). `grid: strict` then passes because the
-cohort really is on one grid, not because the check was relaxed.
+So `Resample: {reference: CASE_000, …}` comes first, and puts every case on the grid of one of them. `grid: strict` then
+checks that they match.
 
 ```{warning}
-`grid: shape_only` and `grid: reference:<case>` will happily average volumes
-that do not overlap. The result still looks like a volume. Put the cohort on one
-grid first.
+`grid: shape_only` and `grid: reference:<case>` skip that check, and average images that may not overlap.
 ```
 
 ## Read the plan first
 
-`--plan` prints the route and its estimated working set, then stops before
-producing the dataset. For the supplied configuration:
+`--plan` says how each case would be processed, and the memory it needs:
 
 ```text
   CT -> CT_template (Clip -> Resample -> Reduce -> Write Template/:mha): REDUCE 6 case(s) -> 1 output 'template': REDUCE
@@ -61,59 +48,36 @@ producing the dataset. For the supplied configuration:
     peak ~= 14.77 MiB vs the regions' share of the budget, 953.67 MiB of 1.86 GiB per rank
 ```
 
-The resident-region figure includes the cases and the buffers used to resample
-and reduce them. `Median` needs all six members to select the middle values.
-`Mean` can fold them one at a time: change `operator` to `Mean` and compare the plan.
+`Median` needs the six cases together. `Mean` takes them one at a time: change `operator` and compare the plans.
 
-The plan also reports how much of the reference each member actually covers:
+The plan also says how much of the reference each case covers:
 
 ```text
 NOTE: case 'CASE_005' covers 76.4% of reference 'CASE_000'; the rest of what it writes is fill (0)
 ```
 
-Read that note. A member that covers 60% of the reference contributes fill to
-nearly half the template, and nothing in the written volume would look wrong.
+Read this note: a case that covers little of the reference adds zeros to the result.
 
-## Where the cardinality changes
+## What runs once, and what runs per case
 
-In `Transform.yml`, everything above `Reduce` runs once per case and everything
-below it runs once, on the folded result:
+In `Transform.yml`, the transforms before `Reduce` run on each case, and those after it once, on the result:
 
 ```yaml
 Clip: {min_value: 0.0, max_value: 400.0}      # per case
 Resample: {reference: CASE_000, ...}          # per case
-Reduce: {operator: Median, output: template}  # <- N becomes 1 here
+Reduce: {operator: Median, output: template}  # the six cases become one image
 Write: {dataset: ./Template:mha}              # once
 ```
 
-Only voxel-local stages may follow a `Reduce`, because each is handed one
-*region* of the result. Anything reading across space belongs in a second chain
-that reads the written template back.
+After a `Reduce`, only transforms that work on each pixel alone are accepted. For any other, read the written image in a
+second run.
 
-`Transform_expand.yml` is the mirror image: `Expand` marks where one case
-becomes four, and the draws go **after** it. A draw declared before the marker
-would be applied once per case, which is a random transform rather than an
-augmentation, so the run refuses it.
+In `Transform_expand.yml`, `Expand` makes the copies, and the random transforms go after it.
 
-Because `Brightness` is pointwise, the four copies share a single read pass over
-the source: the plan says `4 STREAM (shared read pass), 0 STREAM (own pass)`. A draw that moves voxels
-around (`Rotate`, `Flip`) cannot share it, and each copy gets its own pass.
-
-## Reproducibility
-
-`manual_seed` in `Transform_expand.yml` makes an image chain and its mask chain
-draw the *same* copies when both start from the same grid with the same spatial
-stages before `Expand`, use the same `Expand` (`nb`, `pattern`, and the same `seed`
-or none) and list the same spatial draws with the same parameters in the same order. Each chain derives its draws
-from `(seed, the case's name, the draw's class and its rank among the draws of
-that class)`, so the two agree, and a case keeps its copies
-whatever subset of the cohort a run covers.
-
-Always set the seed. A mask rotated by a different angle than its image ruins
-the dataset without raising an error.
+`manual_seed` makes the copies the same at each run, and the same for an image and its mask
+([how](https://konfai.readthedocs.io/en/latest/usage/making-data.html)). Always set it.
 
 ## Next
 
-- The full reference: [TRANSFORM configuration](https://konfai.readthedocs.io/en/latest/config_guide/transform.html)
-- Chains that embed a trained model (`KonfAIInference`), streaming rules and the
-  memory budget are all documented there.
+- [Prepare a dataset](https://konfai.readthedocs.io/en/latest/usage/making-data.html): the same, as a guide.
+- [Transform configuration](https://konfai.readthedocs.io/en/latest/config_guide/transform.html): every key.

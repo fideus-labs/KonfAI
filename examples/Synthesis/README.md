@@ -1,4 +1,4 @@
-# Synthesis Example
+# Synthesis
 
 This example trains a model that turns an MR volume into a synthetic CT, predicts with it, and scores
 the result inside the body mask. It shows how KonfAI combines YAML configs with local Python code: a

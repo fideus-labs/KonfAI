@@ -324,6 +324,32 @@ main.sy-main {
 .yue table.docutils tbody tr:hover { background: var(--sy-c-surface); }
 .yue table.docutils td:first-child code { color: var(--kf-sage); }
 
+@media (max-width: 1279px) {
+    /* the page's own bar sticks right under the header: nothing scrolls in the gap between them */
+    html:is(.light, .dark) { --sy-s-navbar-height: 68px; }
+    .sy-head { background: var(--sy-c-background); }
+}
+
+@media (min-width: 768px) and (max-width: 1279px) {
+    /* the menu fits between the logo and the search field: a little smaller, without the link to the site */
+    .sy-head-links :is(a, button) { font-size: 0.86rem; }
+    .sy-head-links > ul > li:last-child { display: none; }
+    .sy-head-links { padding: 0 .5rem; scrollbar-width: none; }
+    .sy-head-brand { flex-shrink: 0; }
+    .sy-head-nav { min-width: 0; }
+    .sy-head-extra { flex-shrink: 0; }
+}
+
+@media (max-width: 640px) {
+    /* the previous and next links share the width, whatever their titles */
+    .navigation > div { min-width: 0; }
+    .navigation > div > a { gap: 0.3rem; padding: 0.8rem 0.5rem; }
+    .navigation .page-info .title { font-size: 0.9rem; overflow-wrap: anywhere; }
+    /* past the first column, a long value breaks instead of pushing the others out of the screen */
+    .yue .table-wrapper td:not(:first-child) code { white-space: normal; overflow-wrap: anywhere; }
+    .yue .table-wrapper td:not(:first-child):has(code) { min-width: 8.25rem; }
+}
+
 /* code blocks: a raised surface with a hairline; the hues by role, one rule per role for both themes */
 .yue div[class*="highlight-"] {
     margin: 1.1rem 0;
