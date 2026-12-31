@@ -3,10 +3,10 @@ name: konfai-port
 description: >-
   Port a published method to a KonfAI app and prove the app writes what the authors' own code writes: its network and
   weights, every step before and after it as KonfAI stages, its windows and blending, its training config, then the
-  proof (konfai-apps compare against the authors' output, konfai-apps check for every feature, memory that does not
-  grow with the case). Use when the user wants to port, wrap or convert a method, a model or a repository (PyTorch,
-  MONAI, nnU-Net, Keras, TorchScript) to KonfAI, replace an app that only calls the authors' code, make an app stream,
-  or find why a port differs from the original. Triggers: "port this method to KonfAI", "make a KonfAI app of this
+  proof (konfai-apps compare against the authors' output at every setting the app offers, konfai-apps check for every
+  feature, memory that does not grow with the case). Use when the user wants to port, wrap or convert a method, a model
+  or a repository (PyTorch, MONAI, nnU-Net, Keras, TorchScript) to KonfAI, replace an app that only calls the authors'
+  code, make an app stream, or find why a port differs from the original. Triggers: "port this method to KonfAI", "make a KonfAI app of this
   repository", "convert these weights", "my port gives a different result", "make this app stream".
 ---
 
@@ -14,7 +14,8 @@ description: >-
 
 A port rewrites a method in KonfAI's terms: the network in `model.py`, every step before and after it a KonfAI
 transform, the authors' defaults as the config's. It streams, ensembles, fine-tunes and takes `--set` like any app. It
-is done when it **writes what the authors' code writes**, and not before.
+is done when it **writes what the authors' code writes, by the same operations**, at their defaults and at every setting
+and preset it offers, and not before.
 
 - [references/porting.md](references/porting.md): what to read in the authors' code, then weights, stages, windows,
   postprocessing, configs.
@@ -40,6 +41,9 @@ is done when it **writes what the authors' code writes**, and not before.
 - **The licence**, of the code and of the weights, each on its own page. They can differ, and a newer checkpoint can
   carry another licence than the one before. None stated: stop and ask.
 - **A pin**: a commit or a release of the code, a hash for each weights file.
+- **Their settings**: list every one their tool takes (its config class, its command's options). One that changes the
+  result becomes a setting of the app, its default theirs: a parameter of the model, `--patch-size`, `--tta`, or a key
+  of the config named in `app.json` `"parameters"`. One that is left out is named in the report, with the reason.
 - **The authors' output first.** Run their code, untouched, on two or three cases where it finds something, the largest
   included, and one at another spacing than the network's when the method resamples. Twice: many tools do not repeat
   themselves.
@@ -90,6 +94,7 @@ that holds the case.
 ```bash
 konfai-apps infer apps/MyMethod -i case.nii.gz -o out          # the authors' settings: --tta N when they mirror the case
 konfai-apps compare out/.../Output.mha authors/case.nii.gz     # the same result: OK, or how far
+konfai-apps infer apps/MyMethod -i case.nii.gz -o out2 --set threshold=0.3   # then each setting moved, on both sides
 #   --as labels for a label map stored as floats; --again authors/case_run2.nii.gz when their two runs differ
 konfai-apps check apps/MyMethod -i case.nii.gz --gt truth.nii.gz   # every feature of the app runs
 ```
@@ -97,6 +102,8 @@ konfai-apps check apps/MyMethod -i case.nii.gz --gt truth.nii.gz   # every featu
 | claim | proved by |
 | --- | --- |
 | the authors' result | `konfai-apps compare`, on every case of "Before any code" |
+| the authors' operations | both codes read side by side, line by line (proof.md, "Every operation") |
+| the same at every setting | `konfai-apps compare`, each preset, and each setting moved from its default (proof.md, "Every setting") |
 | streaming, ensemble, copies, evaluation, uncertainty, fine-tuning | `konfai-apps check`, one line each |
 | a case of any size | the same peak memory on the largest case and on it grown twice (proof.md) |
 | the browser | `konfai-apps compare`, the page's result against the port's ("In the browser") |
@@ -135,6 +142,8 @@ When the page finds no graphics card on Linux, start Chrome with `--enable-unsaf
 ## Report
 
 A `REPORT.md` in the app's folder: the form and why, the cases, each comparison's numbers with the authors' own spread,
+a line a setting (its values, how far the port is from the authors, how far the setting moves their result and the port's),
+every operation that is not the authors', when it shows and what it costs,
 the peak memory at both sizes, whether it runs in the browser, what the port leaves out and what that costs, the
 licences of the weights and of their training data. It is published with the app: no local path, machine name or
 working note.
