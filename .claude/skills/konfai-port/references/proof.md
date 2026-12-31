@@ -31,6 +31,21 @@ otherwise measured as an image.
   - an image 1e-4 apart: `full_precision_outputs` is missing, or TF32 is on for one side only.
 - Two runs of one port on a shared GPU can be 1e-5 apart: run them back to back before blaming a change.
 
+## Every operation
+
+Equal results on a few cases do not say that both codes do the same thing: a clipping left out shows only on an image with
+outliers, a resampled orientation only on a tilted one. Once the port is written, read both codes again side by side,
+theirs at the pin, in the order a case goes through them, from the reader to the file written:
+
+- one line an operation, with the file and line on each side, and its verdict: the same, the same result written another
+  way, different, missing, or added;
+- the branches the cases at hand do not take too: thick slices, a tilted image, a single slice, an empty mask, an image
+  smaller than the window;
+- an operation written another way is held to theirs on its own, both functions on one small array;
+- one that is different, missing or added is brought to theirs, or named in the report with when it shows and what it costs.
+
+Have it read by someone, or an agent, who did not write the port.
+
 ## Every setting
 
 The same result at the defaults does not say that the settings mean the same: a threshold can be `>` on one side and `>=`

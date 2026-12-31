@@ -14,8 +14,8 @@ description: >-
 
 A port rewrites a method in KonfAI's terms: the network in `model.py`, every step before and after it a KonfAI
 transform, the authors' defaults as the config's. It streams, ensembles, fine-tunes and takes `--set` like any app. It
-is done when it **writes what the authors' code writes**, at their defaults and at every setting and preset it offers,
-and not before.
+is done when it **writes what the authors' code writes, by the same operations**, at their defaults and at every setting
+and preset it offers, and not before.
 
 - [references/porting.md](references/porting.md): what to read in the authors' code, then weights, stages, windows,
   postprocessing, configs.
@@ -102,6 +102,7 @@ konfai-apps check apps/MyMethod -i case.nii.gz --gt truth.nii.gz   # every featu
 | claim | proved by |
 | --- | --- |
 | the authors' result | `konfai-apps compare`, on every case of "Before any code" |
+| the authors' operations | both codes read side by side, line by line (proof.md, "Every operation") |
 | the same at every setting | `konfai-apps compare`, each preset, and each setting moved from its default (proof.md, "Every setting") |
 | streaming, ensemble, copies, evaluation, uncertainty, fine-tuning | `konfai-apps check`, one line each |
 | a case of any size | the same peak memory on the largest case and on it grown twice (proof.md) |
@@ -142,6 +143,7 @@ When the page finds no graphics card on Linux, start Chrome with `--enable-unsaf
 
 A `REPORT.md` in the app's folder: the form and why, the cases, each comparison's numbers with the authors' own spread,
 a line a setting (its values, how far the port is from the authors, how far the setting moves the authors' own result),
+every operation that is not the authors', when it shows and what it costs,
 the peak memory at both sizes, whether it runs in the browser, what the port leaves out and what that costs, the
 licences of the weights and of their training data. It is published with the app: no local path, machine name or
 working note.
