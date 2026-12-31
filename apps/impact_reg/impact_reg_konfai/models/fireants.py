@@ -1270,9 +1270,11 @@ def _mask_on_grid(mask: "sitk.Image", image: "sitk.Image", device: str):
     )
 
 
-def _stage_images(fixed, moving, fixed_mask, moving_mask, device: str, metric: str, masked: bool) -> list:
-    """The fixed and moving FireANTs images of a stage scoring ``metric``: rescaled for MI (see ``_unit_range``), as
-    they are for the others. FireANTs' Image takes a SimpleITK image directly, so they cross in memory with their
+def _stage_images(
+    fixed, moving, fixed_mask, moving_mask, device: str, metric: str, masked: bool, winsorize: bool = True
+) -> list:
+    """The fixed and moving FireANTs images of a stage scoring ``metric``: rescaled for MI (see ``_unit_range``) unless
+    ``winsorize`` is off, as they are for the others. FireANTs' Image takes a SimpleITK image directly, so they cross in memory with their
     geometry. Masked mode wants the mask as the last channel of BOTH images (all ones where one side has none) and a
     ``masked_`` metric prefix."""
     from fireants.io import Image
@@ -1280,7 +1282,7 @@ def _stage_images(fixed, moving, fixed_mask, moving_mask, device: str, metric: s
 
     pair = []
     for image, mask in ((fixed, fixed_mask), (moving, moving_mask)):
-        stage_image = Image(_unit_range(image) if metric == "mi" else image, device=device)
+        stage_image = Image(_unit_range(image) if metric == "mi" and winsorize else image, device=device)
         if masked:
             region = generate_image_mask_allones(stage_image) if mask is None else _mask_on_grid(mask, image, device)
             stage_image = apply_mask_to_image(stage_image, region)
@@ -1342,6 +1344,7 @@ class FireANTsEngine:
         transform_type: str = "native",
         bspline_spacing: float = 10.0,
         bspline_bending: float = 0.0,
+        winsorize_mi: bool = True,
     ) -> None:
         """Hold one preset's registration settings; nothing is imported or allocated until ``register``.
 
@@ -1354,6 +1357,7 @@ class FireANTsEngine:
         self._deformable_iterations = [int(i) for i in deformable_iterations]
         self._cc_kernel = int(cc_kernel)
         self._affine_metric = affine_metric
+        self._winsorize_mi = bool(winsorize_mi)
         self._affine_lr = float(affine_lr)
         self._translation_lr = float(translation_lr)
         self._moments_init = moments_init
@@ -1632,7 +1636,7 @@ class FireANTsEngine:
         masked = fixed_mask is not None or moving_mask is not None
 
         def images(metric: str, with_masks: bool) -> list:
-            return _stage_images(fixed, moving, fixed_mask, moving_mask, device, metric, with_masks)
+            return _stage_images(fixed, moving, fixed_mask, moving_mask, device, metric, with_masks, self._winsorize_mi)
 
         # The linear stages' images, for them alone: a tile (linear_method "none") goes straight to the deformable
         # stage, which builds its own.
@@ -1990,7 +1994,7 @@ class FireANTsEngine:
             pair = []
             for side in ("fixed", "moving"):
                 source = ArraySource(mapped[side].array[None], device)
-                if metric == "mi":
+                if metric == "mi" and self._winsorize_mi:
                     source = RescaledSource(source, *mapped_window(mapped[side]), _UNIT_TOP)
                 pair.append(StackedSource([source, mask_source(side)]) if with_masks else source)
             return pair
@@ -2316,6 +2320,11 @@ class RegistrationNet(PairRegistration):
             "lighter on the device, on CUDA and in 3-D, with its exact gradient from a FireANTs that has "
             "rohitrango/FireANTs#117; 'impact' uses the IMPACT feature models under 'models'.",
         ] = "cc",
+        winsorize_mi: Annotated[
+            bool,
+            "For a stage scored by 'mi': clip each image to its 0.5-99.5 percentiles and spread it over [0, 1] first, as "
+            "antsRegistrationSyN.sh does. False leaves both to FireANTs, which divides them by their shared maximum.",
+        ] = True,
         deformable_lr: Annotated[float, Range(0.0, 10.0), "Gradient step size of the deformable optimisation."] = 0.25,
         smooth_warp_sigma: Annotated[
             float,
@@ -2407,5 +2416,6 @@ class RegistrationNet(PairRegistration):
             transform_type=transform_type,
             bspline_spacing=bspline_spacing,
             bspline_bending=bspline_bending,
+            winsorize_mi=winsorize_mi,
         )
         super().__init__(engine, optimizer, schedulers, outputs_criterions)

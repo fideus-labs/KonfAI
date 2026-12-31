@@ -10,6 +10,8 @@ Each version's section is the body of its GitHub Release. How a section is writt
 - `app.json`'s `default_tta`: the test-time copies the authors run by default, which `konfai-apps infer` and a session
   make when `--tta` is not given. `tta` stays the most an app allows, and `--tta 0` asks for none.
 - `Resample(grid: ceil_nifti)`: lab2im's `resample_volume` to the voxel on a tilted case too.
+- IMPACT-Reg's FireANTs engine takes `winsorize_mi`: `false` leaves the images of a stage scored by mutual information to
+  FireANTs' own scaling.
 
 ### 🐛 Bug Fixes
 
