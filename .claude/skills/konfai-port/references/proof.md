@@ -39,13 +39,14 @@ something:
 
 - every preset of the app, against the authors' tool with those settings;
 - every setting `konfai-apps show` lists that their tool has too, and `--patch-size` and `--tta` when it has theirs, moved
-  from its default on both sides: a number once on each side of its default, a choice at each of its values;
+  from its default on both sides: a number once on each side its range allows, a choice at each of its values;
 - several moved together, with the copies on, for what only shows between them;
 - in the browser too: the page's result with one setting of each kind moved, against the port's.
 
-The move must change the authors' own result, or the comparison proves nothing: give that number beside the port's distance.
-A value their tool takes and the port cannot follow is refused by the app or named in the report, never answered with
-something else.
+What two values cannot show (`>` against `>=`, a rounding) is read in both codes, or tried at a value the case takes
+exactly. The move should change the authors' own result: give that number beside the port's distance, and when it is 0,
+take a case the setting does change, or say that none was found. A value their tool takes and the port cannot follow is
+refused by the app or named in the report, never answered with something else.
 
 ## Every feature runs
 

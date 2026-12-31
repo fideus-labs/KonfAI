@@ -4,9 +4,9 @@ description: >-
   Port a published method to a KonfAI app and prove the app writes what the authors' own code writes: its network and
   weights, every step before and after it as KonfAI stages, its windows and blending, its training config, then the
   proof (konfai-apps compare against the authors' output at every setting the app offers, konfai-apps check for every
-  feature, memory that does not grow with the case). Use when the user wants to port, wrap or convert a method, a model or a repository (PyTorch,
-  MONAI, nnU-Net, Keras, TorchScript) to KonfAI, replace an app that only calls the authors' code, make an app stream,
-  or find why a port differs from the original. Triggers: "port this method to KonfAI", "make a KonfAI app of this
+  feature, memory that does not grow with the case). Use when the user wants to port, wrap or convert a method, a model
+  or a repository (PyTorch, MONAI, nnU-Net, Keras, TorchScript) to KonfAI, replace an app that only calls the authors'
+  code, make an app stream, or find why a port differs from the original. Triggers: "port this method to KonfAI", "make a KonfAI app of this
   repository", "convert these weights", "my port gives a different result", "make this app stream".
 ---
 
