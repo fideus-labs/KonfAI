@@ -145,6 +145,7 @@ A repository is a card of the page. The card opens the app, and each app folder 
 | The picture | `preview.webp` (or `.png`) in the app folder | The app's name, in colours |
 | The other side of the light | `preview_input.webp` (or `.png`) | The same picture, in grey |
 | The sentence | `short_description` in `app.json` | Required |
+| What "Read more" opens under it | `description` in `app.json`: text, with `<b>`, `<i>`, `<cite>`, `<code>`, `<br>`, lists and https links | Required |
 | The kind, written in Studio, a colour on the page | `task` in `app.json`: `segmentation`, `synthesis` or `registration` | "App" |
 | Evaluation, uncertainty, training | An `Evaluation.yml`, an `Uncertainty.yml`, a `Config.yml` in the app folder | Not offered |
 | The title and the line under it | `title` and `short_description` at the top of the repository's `README.md` | The repository's name |
