@@ -353,10 +353,11 @@ def test_a_spacing_stored_in_float32_counts_as_its_decimal(rule: str, stored: fl
 
 
 def test_the_ceil_nifti_grid_counts_a_tilted_case_on_the_affine_of_its_nifti(tmp_path) -> None:
-    """192 pixels of 1 mm along a tilted axis are 192.00001 of them in float32, and lab2im lays 193 (MRART's scans)."""
+    """192 pixels of 1 mm along a tilted axis are 192.00001 of them in float32, and lab2im lays 193 (MRART's scans);
+    the case read from that NIfTI, whose axes ITK normalizes, has the same count."""
     sitk = pytest.importorskip("SimpleITK")
     size, more = np.array([192, 256, 256]), 0
-    for turns in ((10, 5, -3), (-4, 8, 12), (7, -11, 2), (0, 0, 0)):
+    for turns in ((10, 5, -3), (-4, 8, 12), (7, -11, 2), (3, 9, -3), (0, 0, 0)):
         (sx, sy, sz), (cx, cy, cz) = np.sin(np.deg2rad(turns)), np.cos(np.deg2rad(turns))
         about = ([[1, 0, 0], [0, cx, -sx], [0, sx, cx]], [[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
         header = geometry([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
@@ -366,7 +367,10 @@ def test_the_ceil_nifti_grid_counts_a_tilted_case_on_the_affine_of_its_nifti(tmp
         sitk.WriteImage(image, tmp_path / "case.nii")
         affine = np.frombuffer((tmp_path / "case.nii").read_bytes()[280:328], np.float32).reshape(3, 4)
         want = np.ceil(size * np.sqrt(np.sum(affine[:, :3].astype(np.float64) ** 2, axis=0)))
-        assert _lab2im().transform_shape("CT", "case", size[::-1].tolist(), header) == want[::-1].tolist()
+        read = geometry([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+        read["Direction"] = np.array(sitk.ReadImage(tmp_path / "case.nii").GetDirection())
+        for held in (header, read):
+            assert _lab2im().transform_shape("CT", "case", size[::-1].tolist(), held) == want[::-1].tolist()
         more += (want > size).sum()
     assert more
 

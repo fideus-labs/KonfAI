@@ -215,9 +215,19 @@ GRID_RULES = ("faces", "zoom", "centers", "ceil", "ceil_nifti", "floor")
 
 
 def _nifti_axes(direction: np.ndarray, spacing: np.ndarray) -> np.ndarray:
-    """The axes (columns, in mm) a NIfTI holds for a case, to the last bit of its float32: ITK writes the orthogonal
-    matrix nearest the direction (``nifti_make_orthog_mat44``, there after one step), times the spacing."""
+    """The axes (columns, in mm) a NIfTI holds for a case, to the last bit of its float32. ITK normalizes the ones it
+    reads: those are the multiples of the direction's columns, nearest the spacing, whose numbers are all float32. For
+    a direction that has none, the axes ITK writes: the orthogonal matrix nearest the direction
+    (``nifti_make_orthog_mat44``, there after one step), times the spacing."""
     single, double = np.float32, np.float64
+    lead = direction[np.abs(direction).argmax(axis=0), range(3)]  # the largest number of each column
+    near = (lead * spacing).astype(single)
+    halves = sorted(range(-8, 9), key=abs)  # of a float32 step: the ones under a power of two are half as long
+    leads = (near + np.outer(halves, np.spacing(near)) / 2).astype(single)
+    read = direction * (leads.astype(double) / lead)[:, None]
+    exact = np.isclose(read, read.astype(single), rtol=1e-14, atol=0).all(axis=1)
+    if exact.any(axis=0).all():
+        return read[exact.argmax(axis=0), :, range(3)].T.astype(single)
     axes = direction.T.astype(single)
     axes *= (1 / np.sqrt((axes * axes).sum(axis=1).astype(double)))[:, None].astype(single)
     back = np.linalg.inv(axes.astype(double)).T.astype(single)
