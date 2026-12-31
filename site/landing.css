@@ -87,7 +87,7 @@
 }
 @media (min-width: 1440px) { .hero h1 { max-width: 26ch; } }
 .hero .lead { margin: 0 auto; max-width: 42rem; font-size: 18px; line-height: 1.55; color: var(--k-ink-2); text-wrap: balance; }
-.hero .ctas { display: flex; gap: 10px; justify-content: center; margin: 30px 0 22px; flex-wrap: wrap; }
+.hero .free { margin: -8px 0 22px; font-size: 14.5px; color: var(--muted); } .hero .ctas { display: flex; gap: 10px; justify-content: center; margin: 30px 0 22px; flex-wrap: wrap; }
 /* ---- the doors into the applications: each opens the tool itself when it can, its page when it cannot ---- */
 .tools { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; max-width: calc(var(--max) - 48px); margin: 8px auto 0; text-align: left; } /* as wide as the bar above */
 .tool { padding: 18px 18px 16px; gap: 6px; background: color-mix(in srgb, var(--k-night-2) 82%, transparent); backdrop-filter: blur(10px); }
@@ -138,6 +138,7 @@
   .bar nav { order: 1; flex: 1 0 100%; min-width: 0; margin: 0; gap: 8px; justify-content: space-between; overflow-x: auto; scrollbar-width: none; }
   .bar nav a { font-size: 14px; padding: 7px 3px; margin-inline: 0; }
   .bar nav a:last-child::before { content: none; }
+  @media (max-width: 420px) { .bar nav { gap: 0; } .bar nav a { font-size: 13px; } }
   .landing .hero.home { margin-top: -100px; padding-top: 168px; }
 }
 /* ---- phones ---- */

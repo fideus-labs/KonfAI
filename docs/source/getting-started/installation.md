@@ -10,6 +10,9 @@ python -m pip install "konfai[imaging]"
 `[imaging]` extra adds the readers for all four storage backends (ITK, HDF5,
 DICOM, OME-Zarr). You do not need `[dicom]` or `[omezarr]` on top of it.
 
+For a project, pin the version you start with (`konfai[imaging]==X.Y.Z`): a release may change what a config or a
+call means, and the [changelog](https://github.com/fideus-labs/KonfAI/blob/main/CHANGELOG.md) says how to follow.
+
 Check the result:
 
 ```bash

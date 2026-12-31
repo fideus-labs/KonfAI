@@ -278,8 +278,8 @@ metrics do not.
   <tr>
     <td width="33%" align="center" valign="top">
       <h2>6</h2>
-      top-ranking results at MICCAI 2025 challenges were built with KonfAI<br>
-      <sub><a href="https://github.com/vboussot/Synthrad2025_Task_1">SynthRAD2025 Task 1</a> · <a href="https://github.com/vboussot/Synthrad2025_Task_2">Task 2</a> · <a href="https://github.com/vboussot/CurvasPDACVI">CURVAS PDACVI</a> · <a href="https://github.com/vboussot/TrackRAD2025">TrackRAD2025</a> · <a href="https://github.com/vboussot/Panther">PANTHER</a> · <a href="https://github.com/vboussot/CURVAS">CURVAS</a></sub>
+      top-ranking results at MICCAI 2024 and 2025 challenges, with KonfAI for the training, the trials or the evaluation<br>
+      <sub><a href="https://github.com/vboussot/Synthrad2025_Task_1">SynthRAD2025 Task 1</a> · <a href="https://github.com/vboussot/Synthrad2025_Task_2">Task 2</a> · <a href="https://github.com/vboussot/CurvasPDACVI">CURVAS-PDACVI 2025</a> · <a href="https://github.com/vboussot/CURVAS">CURVAS 2024</a> · <a href="https://github.com/vboussot/Panther">PANTHER</a> · <a href="https://github.com/vboussot/TrackRAD2025">TrackRAD2025</a></sub>
     </td>
     <td width="33%" align="center" valign="top">
       <h2>4.4×</h2>
