@@ -5,9 +5,11 @@
 - Untouched, at the pin, in an environment of its own, outside KonfAI. When the original one no longer installs (an old
   Python, an old CUDA), make it with `uv venv -p <version>` and map the names that are gone at import time; never edit
   their files. `REPORT.md` says which versions ran.
-- On the cases the app is compared on, in the units the method expects, with the authors' own command and defaults.
+- On the cases the app is compared on, in the units the method expects, with the authors' own command: at its defaults
+  first, then at every setting the app offers ("Every setting").
 - Twice, to know its spread. A GPU run, dropout, a random sampling or a parallel sum can each change the result.
 - Give it the memory it wants: an original often holds the whole case several times over.
+- Their downloader no longer answers: fetch the weights by hash and replace, at run time, the function that looks for them.
 - A patch to their code does not reach worker processes they start: put it in a `sitecustomize.py` on `PYTHONPATH`.
 
 ## Compare
@@ -28,6 +30,43 @@ otherwise measured as an image.
   - apart inside structures: a step differs. Find it;
   - an image 1e-4 apart: `full_precision_outputs` is missing, or TF32 is on for one side only.
 - Two runs of one port on a shared GPU can be 1e-5 apart: run them back to back before blaming a change.
+
+## Every operation
+
+Equal results on a few cases do not say that both codes do the same thing: a clipping left out shows only on an image with
+outliers, a resampled orientation only on a tilted one. Once the port is written, read both codes again side by side,
+theirs at the pin, in the order a case goes through them, from the reader to the file written:
+
+- one line an operation, with the file and line on each side, and its verdict: the same, the same result written another
+  way, different, missing, or added;
+- the branches the cases at hand do not take too: thick slices, a tilted image, a single slice, an empty mask, an image
+  smaller than the window;
+- an operation written another way is held to theirs on its own, both functions on one small array of the case's type that
+  holds what can part them: ties (`round` against `floor(x + 0.5)`), zeros, the bounds of a clip, the edge of a window;
+- one that is different, missing or added is brought to theirs. Where that cannot be done, the port is not the authors'
+  method there: the report says so, with when it shows and what it costs.
+
+Have it read by someone, or an agent, who did not write the port.
+
+## Every setting
+
+The same result at the defaults does not say that the settings mean the same: a threshold can be `>` on one side and `>=`
+on the other, an overlap be rounded to another step, a preset leave a stage out. On one case where the method finds
+something:
+
+- every preset of the app, against the authors' tool with those settings;
+- every setting `konfai-apps show` lists that their tool has too, and `--patch-size` and `--tta` when it has theirs, moved
+  from its default on both sides: a number once on each side its range allows, a choice at each of its values;
+- a setting their tool lacks has nothing of theirs to be held to: move it too, against the app's own default, and say in
+  the report that it is the app's own;
+- several moved together, with the copies on, for what only shows between them;
+- in the browser too: the page's result with each setting it offers moved, against the port's; the report names those not
+  run.
+
+What two values cannot show (`>` against `>=`, a rounding) is read in both codes, or tried at a value the case takes
+exactly. When the authors have the setting, moving it should change their own result: give that number beside the port's
+distance, and when it is 0, take a case the setting does change, or say that none was found. A value their tool takes
+and the port cannot follow is refused by the app or named in the report, never answered with something else.
 
 ## Every feature runs
 

@@ -6,19 +6,22 @@ lists them; `show NAME` prints what one runs, needs and tunes, with every parame
 
 ## What each one runs
 
-| Preset | Engine | Stages | Similarity | Masks | A pair too large for the device |
+| Preset | Engine | Stages | Similarity | Masks | With `--out-of-core tiled` |
 |---|---|---|---|---|---|
-| `Elastix#rigid` | elastix | rigid | mutual information | yes | whole preset on a coarse copy |
+| `Elastix#rigid` | elastix | rigid | mutual information | yes | refused: no tile pass |
 | `Elastix#rigid_bspline` | elastix | rigid, B-spline (grid of 8 pixels) | mutual information | yes | coarse copy, then B-spline on native tiles |
-| `Elastix#impact_static` | elastix-IMPACT | rigid (MI), B-spline (grid of 10 pixels) | IMPACT: MIND (L1) and TotalSegmentator MR `TS/M730` (soft Dice), last decoder layer at the two coarse levels, segmentation head at the two fine ones; features extracted once (Static); plus MI | yes | coarse copy only |
-| `ConvexAdam#coarse` | itk-impact | coupled-convex coarse search | IMPACT on MIND | yes | coarse copy only |
+| `Elastix#impact_static` | elastix-IMPACT | rigid (MI), B-spline (grid of 10 pixels) | IMPACT: MIND (L1) and TotalSegmentator MR `TS/M730` (soft Dice), last decoder layer at the two coarse levels, segmentation head at the two fine ones; features extracted once (Static); plus MI | yes | refused: no tile pass |
+| `ConvexAdam#coarse` | itk-impact | coupled-convex coarse search | IMPACT on MIND | yes | refused: no tile pass |
 | `ConvexAdam#composite` | itk-impact | coarse search, Adam refinement (80 steps) | IMPACT on MIND (L2) | yes | coarse copy, then the refinement on native tiles |
 | `ConvexAdam#impact_cbct` | itk-impact | coarse search, Adam refinement | IMPACT on MIND (L2) and TotalSegmentator MR `TS/M730` layer 2 (`'01'`, L2) | yes | coarse copy, then the refinement on native tiles |
-| `ConvexAdam#impact_mrct` | itk-impact | coarse search alone | IMPACT on the segmentation head of `TS/M730` (`'00000001'`, L2) and MIND (L2) | yes | coarse copy only |
+| `ConvexAdam#impact_mrct` | itk-impact | coarse search alone | IMPACT on the segmentation head of `TS/M730` (`'00000001'`, L2) and MIND (L2) | yes | refused: no tile pass |
 | `FireANTs#syn` | FireANTs | rigid, affine (MI), SyN | local correlation | yes | coarse copy, then SyN on native tiles |
 | `FireANTs#impact` | FireANTs | rigid, affine (MI), SyN | IMPACT: early layers of TotalSegmentator CT `TS/M291` (`'01'`, local correlation of l2-normalized features) | yes | coarse copy, then SyN on native tiles |
 | `FireANTs#anatomix` | FireANTs | rigid, affine (MI), SyN (step 0.5, warp smoothed at 1 pixel) | IMPACT on anatomix and MIND, extracted once and reduced to their main components | yes | coarse copy, then SyN on native tiles |
 | `FireANTs#impact_mrct` | FireANTs | rigid, affine (MI), SyN | IMPACT on `TS/M730` layer 7 (`'0000001'`) and MIND, extracted once and reduced to their main components | yes | coarse copy, then SyN on native tiles |
+
+By default a pair too large for the device registers at native resolution by boxes, whatever the preset
+([Large images](large-images.md)); the last column is the two-pass route `--out-of-core tiled` asks for.
 
 Every elastix and FireANTs deformable preset starts with its own rigid or affine stage, so a pair that starts
 centimeters apart needs no separate rigid run; the ConvexAdam presets have none, their coarse search covering a few
@@ -46,8 +49,8 @@ segmentation head, which beat layer 7 everywhere on both sets (0.772 and 0.693 a
 are layer 7's. For CT/CBCT, layer 2 lifted
 ConvexAdam by 0.005 to 0.021; in FireANTs it matched TotalSegmentator CT (`TS/M291`) on the thorax and the abdomen and
 lost on head and neck (0.736 against 0.800), so `FireANTs#impact` keeps `TS/M291`. The deep layers need the whole
-image around them: `ConvexAdam#impact_mrct`, like `Elastix#impact_static`, registers a pair too large for the device
-on a coarse copy only (on native tiles it fell from 0.641 to 0.576 on head and neck).
+image around them: `ConvexAdam#impact_mrct`, like `Elastix#impact_static`, has no tile pass (on native tiles
+it fell from 0.641 to 0.576 on head and neck).
 
 **The settings were chosen for general use**, on cases the benchmark below does not report: `Elastix#impact_static`'s
 grid of 10 pixels halves the folded pixels of a grid of 7 at the same MR/CT Dice, and `FireANTs#anatomix`'s smaller step

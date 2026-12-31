@@ -86,17 +86,18 @@ prediction and evaluation ({doc}`reference/components/models`).
 
 ### Validation split behaves unexpectedly
 
-`validation` takes a share (`0.2`), or a list of case indices, slices (`0:10`), case names or files of case
-names (`~` excludes). Check which form your config uses ({doc}`config_guide/index`). To keep a split fixed across runs,
+A share such as `0.2` holds out whole cases for about 20 % of the patches, at least one, drawn again at each launch
+unless `manual_seed` is set. The other forms of
+`validation` are in {doc}`config_guide/index`. To keep a split fixed across runs,
 give case names.
 
 ## Runtime problems
 
-### The streaming regime still uses memory proportional to a case
+### Memory grows with the size of the image
 
 A stage in the chain needs the whole volume: a percentile `Clip` under a mask, `HistogramMatching`, `Canonical` on
 an oblique volume, or a custom transform that declares nothing.
-{doc}`usage/large-images` lists which stages stream. Remove stages one at a time to find it, or run the
+{doc}`reference/streaming` lists the transforms that stream. Remove stages one at a time to find it, or run the
 expensive part once with `Save` and stream from the saved copy.
 
 ### Patch inference is slow
@@ -109,10 +110,15 @@ Change one of these at a time, on the same cases:
 - the number of TTA copies and checkpoints;
 - the number of output channels.
 
-### CUDA OOM occurs during reconstruction or reduction
+### The graphics card runs out of memory
 
-The peak is the output being assembled, not the model. Lower the batch size, the TTA or ensemble size, or
-the output channels. When the output does not fit the GPU, KonfAI assembles it in host memory, more slowly.
+KonfAI first tries again with a smaller batch, and with smaller patches where `patch_size` has a `0`. If the run still ends
+with `out of GPU memory` (or `CUDA out of memory`):
+
+- **An app**: take a lighter one, then `--ensemble 1`, `--batch-size 1` or `--cpu 1` ({doc}`usage/apps`).
+- **A training**: lower `batch_size`, then `patch_size`, or set `autocast: true` ({doc}`config_guide/training`).
+- **A prediction that stops near the end**: the output is what is large. Lower the number of test-time copies or models, or
+  the number of classes written.
 
 ### KonfAI asks before overwriting an existing run
 
@@ -173,7 +179,6 @@ Check:
 
 - {doc}`getting-started/installation`: the extras and verification steps
   behind most install-time symptoms.
-- {doc}`reference/cli`: the `KONFAI_*` environment variables that
-  drive runtime behavior.
+- {doc}`reference/environment`: the `KONFAI_*` environment variables.
 - {doc}`usage/apps`: running packaged apps locally or against a remote
   `konfai-apps-server`.

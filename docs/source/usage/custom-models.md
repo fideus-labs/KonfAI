@@ -1,38 +1,79 @@
-# Extending KonfAI
+# Write your own loss, transform or network
 
-When the built-in components are not enough, write a Python class and name it in the YAML. There is no
-registry and no core edit. A class works when two things hold:
+When KonfAI does not have what you need, write a Python class in a `.py` file beside your config, and name it `file:Class`.
+There is nothing to register: the arguments of `__init__` are the keys of the config.
 
-- its constructor arguments have the names of the YAML keys that configure it;
-- it subclasses the right KonfAI base class and implements its methods.
-
-Put the `.py` file next to the YAML and run `konfai` from that directory: a classpath such as
-`Model:UNetpp5` imports `Model.py` from the working directory (`examples/Synthesis` does this with
-`Model.py` and `UnNormalize.py`).
-
-| To add | Subclass | Implement | Named in the YAML under |
+| To add | Subclass | Write | Name it under |
 | --- | --- | --- | --- |
-| a model | `konfai.network.network.Network` | `__init__`, building the graph with `add_module` | `Model.classpath` |
-| a transform | `konfai.data.transform.Transform` (or `TransformInverse`) | `__call__`, `transform_shape` if the shape changes, `inverse` for `TransformInverse` | a group's `transforms` |
-| an augmentation | `konfai.data.augmentation.DataAugmentation` | `_state_init`, `_compute`, `_inverse` | `augmentations.*.data_augmentations` |
-| a loss or metric | `konfai.metric.measure.Criterion` | `forward` | `outputs_criterions.*.targets_criterions.*.criterions_loader` |
-| a storage format | `konfai.utils.dataset.AbstractFile` | reads and writes, plus a `BACKENDS` entry | the `:format` of a dataset path |
-| a reduction | `konfai.data.reduction.Reduction` | `__call__(list[Tensor]) -> Tensor` | `combine` (ensembles, TTA), TRANSFORM's `Reduce` |
+| [a loss or a metric](#a-loss-or-a-metric) | `konfai.metric.measure.Criterion` | `forward` | `criterions_loader` |
+| [a transform](#a-transform) | `konfai.data.transform.Transform` | `__call__` | `transforms` |
+| [an augmentation](#an-augmentation) | `konfai.data.augmentation.DataAugmentation` | `_state_init`, `_compute`, `_inverse` | `data_augmentations` |
+| [a network](#a-network) | `torch.nn.Module`, or `konfai.network.network.Network` to name its layers | the network | `Model.classpath` |
+| [a reduction](#a-reduction) | `konfai.data.reduction.Reduction` | `__call__` | `combine`, `reduction`, `Reduce` |
+| [a storage format](#a-storage-format) | `konfai.utils.dataset.AbstractFile` | reading and writing | the format of a dataset path |
 
-Give nested objects a concrete default when there is a natural one: the constructor then shows the default
-setup, and KonfAI writes it into the resolved config.
+If a class is not found, check that you run `konfai` from the folder of the file. To share the class inside an app, see
+{doc}`packaging-apps`.
+
+## A loss or a metric
 
 ```python
-class Gan(network.Network):
-    def __init__(self, generator: UNetpp5 = UNetpp5(), discriminator: Discriminator = Discriminator()) -> None:
+import torch
+
+from konfai.metric.measure import Criterion
+
+class BoundaryMAE(Criterion):
+    def __init__(self, weight: float = 1.0) -> None:
         super().__init__()
-        self.add_module("Generator", generator)
-        self.add_module("Discriminator", discriminator)
+        self.weight = weight
+
+    def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> torch.Tensor:
+        return self.weight * torch.nn.functional.l1_loss(output.float(), targets[0].float())
 ```
 
-## Where a class reads its arguments
+```yaml
+criterions_loader:
+  MyLosses:BoundaryMAE:
+    is_loss: true      # false for a metric that is only logged
+    weight: 1.0        # your argument
+```
 
-A transform or a criterion reads its arguments right under its own name:
+`forward` returns a tensor, or a tensor and the value to show in the log. The keys KonfAI adds, such as `is_loss` and
+`schedulers`, are in {doc}`../config_guide/training`.
+
+| Base class | When | Signature |
+| --- | --- | --- |
+| `Criterion` | the usual case | `forward(output, *targets)` |
+| `CriterionWithInit` | it needs the network before the training | adds `init(model, output_group, target_group)` |
+| `CriterionWithAttribute` | it needs the spacing or the position of the images | `forward(output, *targets, attributes=...)` |
+
+Four class attributes say how to use it: `maximize` (higher is better), `reducible` (a large image can be scored patch by
+patch), `batch_mean` (the value is a mean over the patches of the batch), `default_is_loss` and `loss_capable` (what it is
+when the config does not say `is_loss`, and whether it can be a loss).
+
+## A transform
+
+A transform receives one image, `[channel, (z), y, x]`, the name of the case, and an `Attribute` that holds its spacing,
+origin and any value you add. `TransformInverse` also undoes itself on the output of a prediction:
+
+```python
+import torch
+
+from konfai.data.transform import TransformInverse
+from konfai.utils.dataset import Attribute
+
+class Clamp01(TransformInverse):
+    def __init__(self, inverse: bool = False) -> None:
+        super().__init__(inverse)
+
+    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        cache_attribute["original_min"] = tensor.min()
+        cache_attribute["original_max"] = tensor.max()
+        return tensor.clamp(0, 1)
+
+    def inverse(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
+        return tensor
+```
 
 ```yaml
 transforms:
@@ -40,29 +81,74 @@ transforms:
     inverse: false
 ```
 
-A model reads them under its class name, below `Model`:
+Two more methods, when you need them: `transform_shape`, if the size of the image changes, and `self.datasets`, to read
+another image of the case, as `Mask` does.
+
+A transform of MONAI or another library can be named directly, when it keeps the size of the image:
 
 ```yaml
-Trainer:
-  Model:
-    classpath: Model:UNetpp5
-    UNetpp5:
-      ...
+transforms:
+  monai.transforms:ScaleIntensity:
+    minv: 0.0
+    maxv: 1.0
 ```
 
-`@config("SomeKey")` on a class makes it read from `SomeKey` instead. Do not put `@config()` on a local
-transform or criterion: it adds a level named after the class.
+Take the version that works on arrays (`ScaleIntensity`, not `ScaleIntensityd`). To undo it or change the size, call it from
+a `Transform` of your own.
 
-## A model
+This is enough for images that fit in memory. For larger ones, see [below](#let-a-transform-work-on-large-images).
 
-Subclass `Network`, call `super().__init__(...)`, and build the graph with `add_module`. The names you give
-become the output paths that losses and metrics attach to.
+## An augmentation
+
+`_state_init` draws the random values once per case, `_compute` applies them to one image, and `_inverse` undoes them. Write
+`_inverse` even when it does nothing.
+
+```python
+import torch
+
+from konfai.data.augmentation import DataAugmentation
+from konfai.utils.dataset import Attribute
+
+class AddNoise(DataAugmentation):
+    def __init__(self, sigma: float = 0.1, groups: list[str] | None = None) -> None:
+        super().__init__(groups=groups)
+        self.sigma = sigma
+
+    def _state_init(self, index: int, shapes: list[list[int]], caches_attribute: list[Attribute]) -> list[list[int]]:
+        return shapes
+
+    def _compute(self, name: str, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
+        return tensor + torch.randn_like(tensor.float()) * self.sigma
+
+    def _inverse(self, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
+        return tensor
+```
+
+```yaml
+augmentations:
+  DataAugmentation_0:
+    data_augmentations:
+      MyAugmentations:AddNoise:
+        sigma: 0.1
+        prob: 0.5
+    nb: 1
+```
+
+`a` is the number of the copy. If a draw changes the size of the image, `_stream_shape` gives the new one.
+
+## A network
+
+A plain PyTorch network needs no change: {doc}`adopting-konfai` trains one. It has a single output. Write it as a KonfAI
+`Network` when you want to attach a loss to a layer inside it, or save that layer. Each name given to `add_module` becomes
+an output:
 
 ```python
 import torch
 
 from konfai.data.patching import ModelPatch
 from konfai.network import blocks, network
+
+
 class MySegNet(network.Network):
     def __init__(
         self,
@@ -110,38 +196,32 @@ Trainer:
                       value: 1
 ```
 
-An `outputs_criterions` key is a path in the graph, not a group name. A nested block's outputs are joined
-with `:`, as in `UNetBlock_0:Head:Softmax` in `examples/Segmentation`. A plain `torch.nn.Module` also works,
-but only a `Network` gets named outputs, patching and criteria.
+Attach a loss to an output that has a gradient: `Softmax` here, never `Argmax`. A layer inside a block is named with `:`, as
+`UNetBlock_0:Head:Softmax`.
 
-## A transform
-
-A transform receives one tensor at a time, channel first (`[C, (Z), Y, X]`), with the case name and an
-`Attribute` holding the case's metadata. Store what `inverse` will need in that `Attribute`.
+A network can hold others. Give them as arguments with a default, and each gets its own block in the config:
 
 ```python
-import torch
-
-from konfai.data.transform import TransformInverse
-from konfai.utils.dataset import Attribute
-
-class Clamp01(TransformInverse):
-    def __init__(self, inverse: bool = False) -> None:
-        super().__init__(inverse)
-
-    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        cache_attribute["original_min"] = tensor.min()
-        cache_attribute["original_max"] = tensor.max()
-        return tensor.clamp(0, 1)
-
-    def inverse(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        return tensor
+class Gan(network.Network):
+    def __init__(self, generator: UNetpp5 = UNetpp5(), discriminator: Discriminator = Discriminator()) -> None:
+        super().__init__()
+        self.add_module("Generator", generator)
+        self.add_module("Discriminator", discriminator)
 ```
 
-That is enough for a correct transform: it runs on the whole volume. To let it stream (read and write the
-volume region by region), declare what it reads with the `locality` class attribute:
+The arguments of a network go under its class name. `@config("Key")` on the class puts them under `Key` instead.
+
+## Advanced
+
+### Let a transform work on large images
+
+By default a transform gets the whole image. To let KonfAI read and write the image piece by piece, say what one output
+pixel depends on:
 
 ```python
+from konfai.data.transform import LocalityKind, Transform
+
+
 class Threshold(Transform):
     locality = LocalityKind.POINTWISE
 
@@ -149,154 +229,65 @@ class Threshold(Transform):
         return (tensor > 0.5).to(tensor.dtype)
 ```
 
-| `__call__` reads | Declare | Also implement |
+| One output pixel depends on | Declare | Also write |
 | --- | --- | --- |
-| the same voxel | `POINTWISE` | nothing |
-| a neighbourhood | `HALO`, with `halo` (radius per axis) | nothing |
-| the volume flipped or permuted | `ORIENTATION` | `stream_region_source` |
-| a shifted sub-box | `CROP` | `stream_region_source` |
+| the same pixel | `POINTWISE` | nothing |
+| its neighbours | `HALO`, with `halo` (radius per axis) | nothing |
+| the image flipped or permuted | `ORIENTATION` | `stream_region_source` |
+| a part of the image | `CROP` | `stream_region_source` |
 | another grid | `REGRID` | subclass `Resample` |
-| a whole-volume statistic | `GLOBAL_STAT`, with `stat_keys` | nothing |
-| the whole volume | nothing (the default) | nothing |
+| the same pixel and a statistic of the whole image | `GLOBAL_STAT`, with `stat_keys` | nothing |
+| the whole image | nothing (the default) | nothing |
 
-The declaration must be true: nothing checks it against `__call__`, and a wrong one gives seams at region
-borders. When unsure, declare nothing. The {doc}`transform guide <../config_guide/transform>` has a full
-streaming example. Other points:
-
-- Override the method `patch_locality(cache_attribute)` instead of the attribute when the answer depends on
-  the case. It must only read the attribute, and answer `WHOLE_VOLUME` when a key is missing.
-- A region stage that changes the geometry writes it in `write_stream_cache_attribute`, called once per
-  case with the full shape.
-- `self.datasets` gives access to other groups, as `Mask` and `Clip` use it.
-- `single_process = True` marks a stage that cannot run in a DataLoader worker.
-- `memoize_shape = True` lets the planner answer `transform_shape` from its first answer for the same case, input
-  shape and attributes. Declare it for a stage that measures the case to answer (prompts read from a file), and
-  only if the answer, and what it writes on the attributes, depend on nothing else.
-- `patch_transforms` accepts only `POINTWISE` and `GLOBAL_STAT` stages.
-
-### Transforms from another library
-
-A class that is not a `Transform` can be named directly. It runs on the whole volume, and KonfAI checks that
-it keeps the shape:
-
-```yaml
-transforms:
-  monai.transforms:ScaleIntensity:
-    minv: 0.0
-    maxv: 1.0
+```{warning}
+KonfAI does not check the declaration. A wrong one gives seams in the result, without an error. When unsure, declare
+nothing.
 ```
 
-Write a wrapper when you need a locality, an inverse, a shape change, or a shorter set of arguments:
+{doc}`../config_guide/transform` has a complete example. For the rarer cases:
+
+- `patch_locality(cache_attribute)`, instead of the attribute, when the answer depends on the case. It only reads the
+  attribute, and answers `WHOLE_VOLUME` when a key is missing.
+- `write_stream_cache_attribute`, called once per case with its full size, when the transform changes the geometry.
+- `single_process = True` when it cannot run in a loading process.
+- `memoize_shape = True` when `transform_shape` measures the image, and depends on nothing but the case, its size and its
+  attributes: the answer is then computed once.
+- An augmentation declares the same in `_patch_locality`. Noise drawn again at each call must stay `WHOLE_VOLUME`; the
+  built-in `Noise` depends on the position of the pixel.
+- `patch_transforms` takes only `POINTWISE` and `GLOBAL_STAT` transforms.
+
+### A reduction
+
+A reduction merges several images into one: the results of an ensemble or of a test-time augmentation, or the cases of a
+dataset in `TRANSFORM`.
 
 ```python
-# MonaiTransform.py
-import torch
-from monai.transforms import ScaleIntensity
-
-from konfai.data.transform import Transform
-from konfai.utils.dataset import Attribute
-
-class MonaiScaleIntensity(Transform):
-    def __init__(self, minv: float = 0.0, maxv: float = 1.0) -> None:
-        super().__init__()
-        self.transform = ScaleIntensity(minv=minv, maxv=maxv)
-
-    def __call__(self, name: str, tensor: torch.Tensor, cache_attribute: Attribute) -> torch.Tensor:
-        return self.transform(tensor)
-```
-
-Wrap the array transform, not the dictionary one (`ScaleIntensity`, not `ScaleIntensityd`): KonfAI pairs
-images and labels through its groups.
-
-## An augmentation
-
-`_state_init` draws the random parameters once per case, `_compute` applies them to one tensor, `_inverse`
-undoes them (implement it, even as a no-op). A draw that changes the shape also gives it in `_stream_shape`,
-which each group of the case is asked for.
-
-```python
+# my_reduction.py
 import torch
 
-from konfai.data.augmentation import DataAugmentation
-from konfai.utils.dataset import Attribute
+from konfai.data.reduction import Reduction
 
-class AddNoise(DataAugmentation):
-    def __init__(self, sigma: float = 0.1, groups: list[str] | None = None) -> None:
-        super().__init__(groups=groups)
-        self.sigma = sigma
+class TrimmedMean(Reduction):
+    """Mean after dropping each pixel's min and max."""
 
-    def _state_init(self, index: int, shapes: list[list[int]], caches_attribute: list[Attribute]) -> list[list[int]]:
-        return shapes
+    voxel_local = True      # each output pixel reads only the same pixel of each input
+    incremental = False     # needs every input at once
+    working_multiple = 4.0  # buffers allocated on top of the inputs, in inputs-worth
 
-    def _compute(self, name: str, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
-        return tensor + torch.randn_like(tensor.float()) * self.sigma
-
-    def _inverse(self, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:
-        return tensor
+    def __call__(self, tensors: list[torch.Tensor]) -> torch.Tensor:
+        if len(tensors) < 3:
+            raise ValueError("TrimmedMean needs at least three members")
+        stack = torch.stack([tensor.float() for tensor in tensors])
+        trimmed = stack.sum(dim=0) - stack.amax(dim=0) - stack.amin(dim=0)
+        return trimmed / (len(tensors) - 2)
 ```
 
-```yaml
-augmentations:
-  DataAugmentation_0:
-    data_augmentations:
-      MyAugmentations:AddNoise:
-        sigma: 0.1
-        prob: 0.5
-    nb: 1
-```
+- `voxel_local = True` lets KonfAI merge large images piece by piece. It must be true: a wrong one corrupts the result.
+- `incremental = True`, with `start`, `accumulate` and `finalize`, takes the images one at a time.
+- `working_multiple`, or `working_multiple_for(cases)`, says how much memory it needs beside the images.
+- `output_channels(channels, cases)`, if the number of channels changes, as in `Concat`.
 
-`a` is the copy number within the case. An augmentation declares its locality like a transform
-(`_patch_locality`). A random draw per voxel is `POINTWISE` only if the noise depends on the voxel's
-position, as the built-in `Noise` does; a field drawn on each call must stay `WHOLE_VOLUME`.
-
-## A loss or a metric
-
-```python
-import torch
-
-from konfai.metric.measure import Criterion
-
-class BoundaryMAE(Criterion):
-    def __init__(self, weight: float = 1.0) -> None:
-        super().__init__()
-        self.weight = weight
-
-    def forward(self, output: torch.Tensor, *targets: torch.Tensor) -> torch.Tensor:
-        return self.weight * torch.nn.functional.l1_loss(output.float(), targets[0].float())
-```
-
-```yaml
-outputs_criterions:
-  Head:Tanh:
-    targets_criterions:
-      CT:
-        criterions_loader:
-          MyLosses:BoundaryMAE:
-            is_loss: true
-            group: 0
-            schedulers:
-              Constant:
-                nb_step: 0
-                value: 1
-            weight: 1.0
-```
-
-The same block holds KonfAI's own keys (`is_loss`, `group`, `schedulers`) and your constructor's arguments.
-`forward` returns a tensor, or a `(tensor, value_for_the_log)` tuple.
-
-| Base class | Use it when | Signature |
-| --- | --- | --- |
-| `Criterion` | the usual case | `forward(output, *targets)` |
-| `CriterionWithInit` | it needs the model before training | adds `init(model, output_group, target_group)` |
-| `CriterionWithAttribute` | it needs the targets' geometry | `forward(output, *targets, attributes=...)` |
-
-Class attributes worth setting: `maximize` (higher is better), `reducible` (can be accumulated patch by
-patch), `batch_mean` (the value is a mean over the batch's patches), `default_is_loss` and `loss_capable`
-(what `is_loss` means when the config leaves it out, and whether it may be a loss at all).
-
-## A storage format
-
-Subclass `AbstractFile`, implement its reads and writes, and register the format name:
+### A storage format
 
 ```python
 # chunked_backend.py
@@ -335,44 +326,3 @@ BACKENDS["blk"] = ChunkedFile
 - `bounded_region_reads` answers whether a region read decodes only that region (default `False`).
 - `can_stream` and `open_data_stream` add region writes; without them, writes go whole through
   `data_to_file`.
-
-## A reduction
-
-A reduction combines several tensors into one: the copies of a case in an ensemble or TTA, or the cases of a
-cohort in TRANSFORM's `Reduce`.
-
-```python
-# my_reduction.py
-import torch
-
-from konfai.data.reduction import Reduction
-
-class TrimmedMean(Reduction):
-    """Mean after dropping each voxel's min and max."""
-
-    voxel_local = True      # each output voxel reads only the same voxel of each input
-    incremental = False     # needs every input at once
-    working_multiple = 4.0  # buffers allocated on top of the inputs, in inputs-worth
-
-    def __call__(self, tensors: list[torch.Tensor]) -> torch.Tensor:
-        if len(tensors) < 3:
-            raise ValueError("TrimmedMean needs at least three members")
-        stack = torch.stack([tensor.float() for tensor in tensors])
-        trimmed = stack.sum(dim=0) - stack.amax(dim=0) - stack.amin(dim=0)
-        return trimmed / (len(tensors) - 2)
-```
-
-- `voxel_local = True` lets the reduction stream. Set it only if it is true: a wrong `True` corrupts a
-  streamed output.
-- `incremental = True` with `start` / `accumulate` / `finalize` folds the inputs one at a time.
-- `working_multiple` (or `working_multiple_for(cases)`) lets the planner size its regions.
-- Override `output_channels(channels, cases)` if the reduction changes the channel count, as `Concat` does.
-
-## When it does not work
-
-- The classpath imports another file or class than you meant (check the working directory).
-- A constructor argument and its YAML key have different names.
-- An `outputs_criterions` key names no output of the graph.
-- `@config` moved the class's arguments to another level than the one you edited.
-
-A mature workflow can be packaged as an app and reused as is: see {doc}`apps`.

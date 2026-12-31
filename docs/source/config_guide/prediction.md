@@ -1,176 +1,141 @@
 # Prediction configuration
 
-Prediction is configured under the `Predictor` root, in `Prediction.yml`. This page shows how to run a model
-or an ensemble, then lists every key.
+`konfai PREDICTION` reads `Prediction.yml`, whose first key is `Predictor`:
+
+```bash
+konfai PREDICTION -y --gpu 0 --config Prediction.yml --models Checkpoints/MY_RUN/<date>.pt
+```
+
+`--models` takes the checkpoint named after its date in `Checkpoints/<train_name>/`, not `resume_latest.pt`. The outputs
+are written in `Predictions/<train_name>/Dataset/<case>/`.
 
 ```yaml
 Predictor:
-  Model:
-    classpath: UNet.yml
-    UNet:
-      ...
-  Dataset:
-    ...
-  outputs_dataset:
-    ...
-  train_name: SEG_BASELINE
+  train_name: MY_RUN
+  Model: ...            # the same as in Config.yml, without the losses and the optimizer
+  Dataset: ...          # the same images and the same transforms
+  outputs_dataset: ...  # what to write
 ```
 
-## Running it
-
-From the folder holding `Prediction.yml` and the training's `Checkpoints/`:
-
-```bash
-konfai PREDICTION -y --gpu 0 --config Prediction.yml \
-  --models Checkpoints/SEG_BASELINE/SELECTED_MODEL.pt
+```{important}
+Prepare the images exactly as in the training: same transforms, same values. A difference gives wrong results without
+any error.
 ```
 
-`SELECTED_MODEL.pt` is the dated checkpoint training kept (not `resume_latest.pt` or `crash_*.pt`). Several
-`--models` make an ensemble:
-
-```bash
-konfai PREDICTION -y --gpu 0 --config Prediction.yml --models ckpt_a.pt ckpt_b.pt ckpt_c.pt
-```
-
-- **Ensembles.** `combine` merges the members: `Mean`, `Median`, `Std`, `Vote`, `Concat`, or your own
-  reduction. For a segmentation, save the `Softmax` output and apply `Argmax` in `final_transforms`, so the
-  probabilities are averaged before the labels are chosen; or merge label maps with `Vote`. `Mean` refuses
-  label maps.
-- **Precision.** Members are combined in float16, which halves the memory of a many-class ensemble. Values
-  above 65,504 overflow: keep model outputs in a normalised range and restore the scale in the output
-  transforms.
-- **Resume.** A case whose outputs are all written is skipped; `-y` predicts everything again. With another
-  `Prediction.yml` or other checkpoints the run is refused, and the message says what differs.
-- **Unreadable inputs.** A case whose file cannot be read (truncated, empty, corrupt) is set aside with a
-  warning, and the others are predicted. Once they are written, the run fails naming the cases set aside.
-  Those get no output, so a rerun predicts them once their files are fixed. Only read errors are set aside: a
-  config error or an out-of-memory still stops the run.
-
-A run that took more than a second ends with one line saying where the time went (loading, forward,
-blending, writing). When the writer's time is close to the total, the disk is the limit.
-
-## Top-level fields
-
-| Field | Default | Effect |
-| --- | --- | --- |
-| `Model` | | The model, with the same `classpath` as in training. The weights come from `--models`. |
-| `Dataset` | | The input data (below). |
-| `outputs_dataset` | | What to write and how (below). |
-| `combine` | `Mean` | How the members of an ensemble are merged. |
-| `checkpoint_cache_gib` | `1.0` | Memory for keeping the ensemble's checkpoints loaded (below). |
-| `train_name` | | Names the output folder `Predictions/<train_name>/`. |
-| `manual_seed` | `null` | Seeds the test-time augmentation draws (with the case name, so a case's draws never depend on the others). |
-| `autocast` | `false` | Mixed precision. Speed depends on the model and hardware; labels may change at boundaries. |
-| `channels_last` | `false` | Channels-last layout: a little faster on top of `autocast`, on some models. |
-| `cudnn_benchmark` | `false` | Fastest cuDNN kernels even with a seed, without exact replay. |
-| `torch_compile` | `false` | Compile the model once for all the members. It pays off on long runs (TTA, many patches); the first run compiles. Where it cannot compile (no Triton), the model runs uncompiled. |
-| `gpu_checkpoints` | `null` | Modules to place on other GPUs. |
-| `data_log` | `null` | Outputs to log in TensorBoard. |
-
-### Checkpoint memory
-
-The members of an ensemble run one after the other in one model. Their weights stay in a host cache of
-`checkpoint_cache_gib` (per process) and are reloaded when they do not fit. `0` turns the cache off.
-
-On a GPU, the members stay loaded when their weights fit beside the batch. When they do not fit, they are
-loaded for each batch instead. With deterministic kernels and a fixed batch size, both give the same outputs
-to the bit.
-
-Changing the batch size can change floating-point results, and `manual_seed` does not prevent it. This
-includes the batch KonfAI sizes itself, which depends on the free VRAM. See
-[PyTorch's numerical accuracy notes](https://docs.pytorch.org/docs/stable/notes/numerical_accuracy.html#batched-computations-or-slice-computations).
-
-## `Predictor.Dataset`
-
-| Field | Effect |
-| --- | --- |
-| `dataset_filenames` | Where the inputs are ({doc}`index`). |
-| `groups_src` | The input groups and their transforms. In a prediction session (`konfai.api.PredictionSession`), a group with `from_output: <output group>` that a case is not handed reads that output of the same case as the session holds it: an interactive model starts from its previous mask. |
-| `augmentations` | Test-time augmentation. A `Flip` gives each copy one of the distinct mirrors its `f_prob` allows, in turn, instead of drawing them (7 copies: all seven). |
-| `Patch` | How the volume is cut (below). |
-| `subset` | Which cases to predict. |
-| `batch_size` | Patches per batch. `0`, the default, measures the largest batch that fits on the GPU. A batch the GPU cannot hold is halved. In a batch of several patches, a `0` patch axis takes the largest extent among the cases, the smaller ones padded up to it, so the patches share one shape: a small case predicted beside a larger one can differ by about 0.1% of its labels from the same case predicted alone. |
-| `num_workers` | Loader workers (`null`: 0, or up to 4 when the format cannot read regions). Each worker holds the case it prepares, so more workers use more RAM. |
-| `pin_memory`, `prefetch_factor`, `persistent_workers` | DataLoader settings, as in training. |
-
-| `Patch` field | Default | Effect |
-| --- | --- | --- |
-| `patch_size` | `[128, 128, 128]` | The patch the model sees. A `0` lets KonfAI size that axis; `[]` is the whole case, 2-D or 3-D. |
-| `min_size` | `null` | One size per axis: a free (`0`) axis shorter than it is padded up to it. `patch_size: [1, 0, 0]` with `min_size: [1, 288, 288]` reads each slice whole, a small one in the window the network was trained on. `null`: a free axis keeps the case's own size. |
-| `overlap` | `null` | Voxels (`16`), a fraction (`0.2`), `"20%"`, or one per axis. `null`: 20%. |
-| `pad_value` | `null` | What pads a patch past the volume (after it under `placement: pad`, half before and half after otherwise). `null`: the data's minimum; `edge`: the volume's edge voxel. |
-| `placement` | `pad` | Where the patches of an axis sit. `pad`: every `patch - overlap` voxels, the last one cut at the volume's end and padded. `end`: the same step, the last one moved back to end on the last voxel. `spread`: the fewest patches that cover the axis at that step, spread evenly from its first voxel to its last. Under `end` and `spread` only an axis shorter than the patch is padded. |
-| `extend_slice` | `0` | 2.5-D: neighbouring slices added as channels (with `patch_size[0] == 1`). |
-| `mode` | `tile` | What happens to a case over `max_voxels`: `tile` cuts it into patches, `resample` runs it whole on a coarser grid and brings the output back onto the case's grid, `whole` runs it as it is and stops where the memory runs out. |
-| `max_voxels` | `null` | The voxels a patch (`tile`) or a case's coarse grid (`resample`) holds. `null`: sized from the two costs below. |
-| `vram_bytes_per_voxel`, `ram_bytes_per_voxel` | `null` | What a voxel costs on the GPU and in RAM. With `max_voxels` unset, KonfAI sizes the pass to the tighter of the free GPU memory and the process's RAM budget. |
-
-### Letting KonfAI size the patch
-
-```yaml
-Patch:
-  patch_size: [0, 0, 0]   # the whole volume when it fits; [1, 0, 0] for whole 2-D slices
-  overlap: 0
-```
-
-A `0` axis starts at the whole extent. If the GPU runs out of memory, KonfAI measures what the forward
-needed and cuts the axis into the fewest equal patches that fit, usually in one retry. A patch size without
-`0` is never changed.
-
-### Preprocessing must match training
-
-Use the same input preprocessing as training, including normalization masks and
-intensity ranges. A mismatch can change predictions without causing an execution error.
-Check `Prediction.yml` against the training configuration before using a checkpoint.
+A case already written is skipped. `-y` predicts every case again. If the config or the checkpoints changed since, the
+run is refused and says what differs. A file that cannot be read is set aside: the other cases are predicted, then the
+run fails and names it.
 
 ## `outputs_dataset`
 
+Each key is an output of the network ({doc}`../reference/components/models`), and says how to write it:
+
 ```yaml
 outputs_dataset:
-  Head:Tanh:
+  UNetBlock_0:Head:Softmax:
     OutputDataset:
-      name_class: OutputDataset
-      group: sCT
-      same_as_group: MR:MR
-      reduction: Mean
+      dataset_filename: Dataset:mha     # the folder and the format
+      group: PRED                       # the name of the file: PRED.mha
+      same_as_group: CT:CT              # the image whose grid the output takes
+      final_transforms:
+        Argmax: {}
+        TensorCast: {dtype: uint8, inverse: false}
 ```
 
-The key is the model output to save ({doc}`../reference/components/models`).
-
-| Field | Effect |
+| Key | Effect |
 | --- | --- |
-| `name_class` | The writer class (`OutputDataset`). |
-| `group` | The name of the written group. |
 | `dataset_filename` | Where to write, and in which format. An output named as the inputs' folder (`./Dataset`) is written as a store when they are stores (OME-Zarr, DICOM). |
-| `exact_format` | `false` by default. `true`: the output keeps the format `dataset_filename` names, whatever the inputs'. `konfai-apps --output-format` sets it. |
-| `same_as_group` | `source:destination` groups whose geometry the output takes. |
-| `before_reduction_transforms` | Transforms applied to each copy before the copies are merged. |
-| `reduction` | How the test-time augmentation copies are merged (`Mean`, `Vote` for labels, …). |
-| `after_reduction_transforms` | Transforms after the merge. |
-| `final_transforms` | Transforms just before writing (an `Argmax`, an inverse normalisation). |
-| `attributes` | Header values to set, as `key=value` (`key=` removes one). |
-| `state` | `false` by default. `true`: a prediction session keeps this output for the case's next prediction (`from_output`) and does not hand it back; a batch prediction writes it as any other. |
-| `box_fill` | Unset by default. A value: the network answers with a box of its case and not the case, and records the box on it (`konfai.network.prompted.boxed`); the output is the answer put back in the case, this value around it. The case is one patch, without test-time copies. |
-| `patch_combine` | How overlapping patches are blended: `Trim` (default), `Mean`, `Cosinus`, `Gaussian` (`sigma_scale`, default `0.125`; under `placement: end` a patch's weight is floored at `0.001`). Label maps take only `Trim`. `MostConfident` (`ignore_classes`) blends nothing: a patch of class probabilities leaves a label map, each voxel the class of the patch surest of it, and several models under `combine: Concat` leave one each. |
+| `group` | The name of the written image. |
+| `same_as_group` | The input whose size, spacing and origin the output takes, as `source:destination`. The transforms of that input are undone, unless they say `inverse: false`. |
+| `final_transforms` | Transforms just before writing, such as `Argmax` or an inverse normalisation. |
+| `patch_combine` | How overlapping patches are blended: `Trim` (default), `Mean`, `Cosinus` or `Gaussian`. See {ref}`below <patch-combine>`. |
+| `reduction` | How the copies of a test-time augmentation are merged: `Mean`, `Vote` for labels… |
+| `before_reduction_transforms`, `after_reduction_transforms` | Transforms before and after that merge. |
+| `attributes` | Values to write in the header, as `key=value`. `key=` removes one. |
+| `exact_format` | `true` keeps the format of `dataset_filename`, whatever the inputs'. |
+| `name_class` | The class that writes: `OutputDataset`, or `OutputLayerDataset` ({ref}`below <output-layer>`). |
+| `state`, `box_fill` | For {doc}`tools that answer to prompts <../usage/external-tools>`. |
 
-`GaussianFloat16` is a `patch_combine` too: a Gaussian window (`sigma_scale`, default `0.125`) whose sums are
-kept in float16. Give the model `full_precision_outputs` so nothing rounds before it.
+## `Dataset`
 
-A `patch_combine` can also be a class of your own, named by classpath (`fusion:MostConfident`). Subclass
-`konfai.data.patching.Fold` and write:
+{doc}`index` explains `dataset_filenames`, `groups_src` and `subset`. A prediction adds:
 
-- `fold(held, patch)`: what the voxels a patch covers hold once the patch is folded in;
-- `enter(patch)`: what a patch of the model's output is folded as (by default, the tensor itself);
-- `leave(held)`: what is written (by default, the tensor itself).
+| Key | Effect |
+| --- | --- |
+| `batch_size` | Patches per batch. `0`, the default, measures what the GPU can hold. A batch too large is halved. |
+| `Patch` | How the image is cut (below). |
+| `augmentations` | Test-time augmentation: the image is also predicted flipped, for example, and the results are merged. With `Flip`, 7 copies give the seven mirrors of a 3D image. |
+| `num_workers` | Loading processes. `null`: 0, or up to 4 when the format cannot be read by region. Each one holds a case in memory. |
+| `pin_memory`, `prefetch_factor`, `persistent_workers` | As in {doc}`training`. |
 
-All three read one voxel at a time, so the output still streams. With several `--models`, their outputs go
-through `combine` first, then `enter`.
+### `Patch`
 
-### Writing a layer as it is
+The keys are those of the training ({ref}`patch-keys`): `patch_size`, `overlap`, `extend_slice`, `pad_value`,
+`min_size`, `placement`, `mode`, `max_voxels`, `vram_bytes_per_voxel` and `ram_bytes_per_voxel`.
 
-`OutputDataset` writes an output on the grid of an input group (`same_as_group`) and undoes that group's
-transforms. To write an output that lives on a grid of its own, such as an intermediate layer or features
-at a lower resolution, use `OutputLayerDataset`:
+A `0` in `patch_size` takes the whole axis, and KonfAI cuts it when the GPU runs out of memory:
+
+```yaml
+Patch:
+  patch_size: [0, 0, 0]   # the whole image when it fits; [1, 0, 0] for whole 2D slices
+  overlap: 0
+```
+
+A size without `0` is never changed. With `mode: resample`, an image too large is predicted whole on a coarser grid and
+the result is brought back to its own grid. With `mode: whole`, it is predicted as it is, and the run stops where the
+memory runs out.
+
+## Several models
+
+```bash
+konfai PREDICTION -y --gpu 0 --config Prediction.yml --models fold_0.pt fold_1.pt fold_2.pt
+```
+
+`combine` says how their outputs are merged: `Mean` (default), `Median`, `Std`, `Vote`, `Concat`, or a
+{doc}`class of your own <../usage/custom-models>`. For a segmentation, write the `Softmax` output with an `Argmax` in
+`final_transforms`, so that the probabilities are averaged before the labels are chosen. To merge label maps, use `Vote`:
+`Mean` refuses them.
+
+## `Predictor`
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `Model`, `Dataset`, `outputs_dataset` | | The blocks above. |
+| `train_name` | | Names the folder `Predictions/<train_name>/`. |
+| `combine` | `Mean` | How several models are merged. |
+| `autocast` | `false` | Mixed precision. A few labels may change at the borders. |
+| `manual_seed` | `null` | Seed of the test-time augmentation. |
+| `data_log` | `null` | Outputs shown in TensorBoard. |
+| `gpu_checkpoints` | `null` | Modules to place on other GPUs. |
+| `checkpoint_cache_gib` | `1.0` | Memory that keeps the checkpoints of an ensemble loaded, for each process. `0` keeps none. |
+| `torch_compile` | `false` | Compile the network: worth it on long runs only. |
+| `channels_last` | `false` | A little faster with `autocast`, on some networks. |
+| `cudnn_benchmark` | `false` | Fastest GPU kernels even with a seed; the run is then no longer replayed exactly. |
+
+## Special cases
+
+(patch-combine)=
+### Blend the patches your way
+
+`Gaussian` takes `sigma_scale` (`0.125` by default). `GaussianFloat16` does the same with half the memory; give the
+network `full_precision_outputs` with it. A label map takes only `Trim`. `MostConfident` turns patches of class
+probabilities into a label map: each pixel takes the class of the patch that is the surest (`ignore_classes` leaves some
+out). With several models and `combine: Concat`, it writes one map per model.
+
+To write your own, subclass `konfai.data.patching.Fold` and name it by classpath (`fusion:MyFold`):
+
+- `fold(held, patch)` merges a patch into what is held for its pixels;
+- `enter(patch)` changes a patch before that, and `leave(held)` changes the result before it is written. Both are
+  optional.
+
+Each works on one pixel at a time, so the output can still be written as it comes. With several models, `combine` comes
+first.
+
+(output-layer)=
+### Write a layer of the network
+
+`OutputDataset` puts an output on the grid of an input. For features at a lower resolution, use `OutputLayerDataset`,
+which takes the same keys except `same_as_group`:
 
 ```yaml
 outputs_dataset:
@@ -180,23 +145,26 @@ outputs_dataset:
       group: Features
 ```
 
-It takes the same keys except `same_as_group`. No input transform is undone.
-The output keeps the case's origin and scales its spacing by the ratio between
-the input and layer sizes: a layer half the input's size gets twice the spacing.
-With several patches, their positions must scale to whole voxels.
+The spacing follows the size: a layer of half the size gets twice the spacing. The origin stays on the first pixel of the
+input, so check the alignment before you use the layer as an image: pooling can shift it. The layer is assembled in
+memory, and refused when it is larger than `memory_budget`. The input's transforms are not undone.
 
-`OutputDataset` writes completed slabs as patches arrive when it can
-({doc}`../usage/large-images`). `OutputLayerDataset` assembles the layer output
-in memory and refuses an output whose estimated size exceeds `memory_budget`.
+### Get the same numbers twice
 
-The first output voxel is placed on the first input voxel. This matches some
-strided convolutions, but the writer does not infer the layer's actual sampling
-grid from its stride, crop or padding. Pooling can shift voxel centres. Check the
-physical alignment before using an intermediate layer as a registered medical image.
+The size of a batch can change the last digits of a result, and KonfAI sizes it from the free GPU memory. To compare two
+runs, set `batch_size`. With a `0` in `patch_size`, a small case predicted in the same batch as a larger one is padded to
+its size, which can change about 0.1 % of its labels.
+
+The outputs of an ensemble are averaged in half precision (float16), whose largest value is 65,504. Keep the outputs of
+the network in a normalised range, and restore the scale in `final_transforms`.
+
+### See where the time goes
+
+A run longer than a second ends with one line: loading, network, blending, writing. When writing takes most of it, the
+disk is the limit.
 
 ## Examples
 
-- `examples/Segmentation/Prediction.yml`
-- `examples/Synthesis/Prediction.yml`
+`examples/Segmentation/Prediction.yml` and `examples/Synthesis/Prediction.yml` are complete files.
 
 Next: {doc}`evaluation`, to score the predictions.

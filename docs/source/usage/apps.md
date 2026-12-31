@@ -1,146 +1,110 @@
 # Run a published app
 
-A KonfAI app packages a trained model, its weights and its configuration. This guide runs
-ImpactSeg on one CT, MR or CBCT image and writes a segmentation with 11 labels.
-For a fixed/moving image pair, use {doc}`registration`.
+An app is a trained model that you run with one command. This page segments an image into 11 body regions, then shows how
+to pick another app.
 
-## Install and run
+## First command
 
-Use Python 3.11 or newer in your working environment. See {doc}`../getting-started/installation`
-for environment and GPU setup.
+{doc}`Install KonfAI <../getting-started/installation>`, then:
 
 ```bash
-python -m pip install "konfai[imaging]" konfai-apps
-konfai-apps infer HCedric/IMPACTSeg:coarse-3d -i ./scan.mha -o ./Output --gpu 0
+konfai-apps infer HCedric/IMPACTSeg:coarse-3d -i ./scan.nii.gz -o ./Output --gpu 0
 ```
 
-Replace `./scan.mha` with your image path. `--gpu 0` selects the first GPU;
-use `--cpu 1` instead to run on the CPU. The first run downloads the app's weights
-and installs any missing app requirements, so it takes longer than later runs.
+Replace `./scan.nii.gz` with your CT, MR or CBCT. Without an NVIDIA card, write `--cpu 1` instead of `--gpu 0`: it works,
+and takes longer. The first run also downloads the model.
 
-An app imports Python code and installs its requirements by default. Use a source
-you trust. Set `KONFAI_APPS_INSTALL_REQUIREMENTS=0` to manage requirements yourself.
+The result is `Output/ImpactSeg-coarse-3d/Output/P000/Output.mha`. Open it over your image in 3D Slicer. The command prints
+this path when it ends.
 
-## Check the result
+The 11 labels are: 1 subcutaneous tissue, 2 muscle, 3 abdominal cavity, 4 thoracic cavity, 5 bones, 6 glands,
+7 pericardium, 8 breast implant, 9 mediastinum, 10 spinal cord, 11 brain.
 
-The segmentation is `Output/ImpactSeg-coarse-3d/Output/P000/Output.mha`. The command
-prints the files written for each case and keeps the run logs. Open the label image
-beside your input in a viewer such as 3D Slicer, and check that they align and
-that the labels identify the expected anatomy. A successful command does not establish
-accuracy on your data.
+```{note}
+An app runs its own Python code and installs what it needs: use apps from people you trust.
+`KONFAI_APPS_INSTALL_REQUIREMENTS=0` leaves the installation to you.
+```
 
-For an example that downloads its own input and displays the result, open the
-[ImpactSeg notebook](https://github.com/fideus-labs/KonfAI/blob/main/examples/ImpactSeg/ImpactSeg_demo.ipynb).
-The {doc}`gallery <../examples/visual-gallery>` shows other completed app runs.
+## A folder of images
 
-## Choose another app
-
-90 apps are published, in ten Hugging Face repositories:
-
-| Repository | Apps | What they do |
-| --- | --- | --- |
-| `VBoussot/TotalSegmentator-KonfAI` | `total`, `total-3mm`, `total-3mm-crop`, `total_mr`, `total_mr-3mm`, `lung_vessels`, `teeth`, `craniofacial_structures` | Whole-body segmentation of a CT or an MR, and three finer tasks |
-| `VBoussot/MRSegmentator-KonfAI` | `MRSegmentator` | 40-label segmentation of an MR or a CT |
-| `VBoussot/DentalSegmentator-KonfAI` | `DentalSegmentator` | Jaws, teeth and mandibular canal of a CT or a CBCT |
-| `HCedric/IMPACTSeg` | `fine-3d`, `fine-2.5d`, `coarse-3d`, `coarse-2.5d` | 126 structures, or 11 body regions, of a CT, an MR or a CBCT |
-| `VBoussot/ImpactSynth` | `MR`, `CBCT`, `MR_CBCT`, `Finetune` | Synthetic CT from an MR or a CBCT |
-| `VBoussot/ImpactReg` | `Elastix`, `ConvexAdam`, `FireANTs` | Registration of a pair, see {doc}`registration` |
-| `HCedric/IMPACT-Seg-Lesion` | `IMPACT-Seg-Lesion` | One lesion of a CT, an MR or a PET, from clicks or a box |
-| `fideus-labs/fidopt-segmentation` | 35 apps: `SynthSeg`, `MedSAM2`, `nnInteractive`, ... | Published segmentation methods, ported to run in KonfAI |
-| `fideus-labs/fidopt-registration` | 21 apps: `NiftyReg`, `UniGradICON`, `RoMa`, ... | Published registration methods, ported to run in KonfAI |
-| `fideus-labs/fidopt-synthesis` | 12 apps: `SynthSR`, `nnsyn_MR_AB`, ... | Published synthesis and denoising methods, ported to run in KonfAI |
-
-`konfai-apps list VBoussot/ImpactSynth` names the apps of a repository, and `konfai-apps show` says what one needs.
-
-Replace the app reference in the command above. App-specific notebooks are listed in
-{doc}`../examples/index`; each bundle's README describes its variants and benchmarks.
-
-A reference is `owner/repository:app` or a local app folder. To select an exact revision,
-use `owner/repository@revision:app`. Without a revision, the installed release tries its
-matching version tag, then `main`. `konfai-apps download APP` fetches an app, its weights,
-the model files its `app.json` lists and the apps it needs, and installs their requirements, so
-that the app then runs with no network; replace `APP` with the reference you chose.
-
-## Evaluate or estimate uncertainty
-
-These operations depend on the configurations the app provides:
-
-| Operation | Input it needs | Result |
-| --- | --- | --- |
-| `infer` | Original image | Prediction |
-| `eval` | Prediction and matching reference | Metrics |
-| `uncertainty` | Saved multi-channel inference stack | Uncertainty map |
-| `pipeline` | Original image; reference for evaluation | Inference and supported follow-up stages |
-
-For example, evaluate an ImpactSynth prediction against its paired CT:
+Give a folder, or several files after one `-i`:
 
 ```bash
-konfai-apps eval VBoussot/ImpactSynth:MR -i ./prediction.mha --gt ./reference_ct.mha
+konfai-apps infer HCedric/IMPACTSeg:coarse-3d -i ./scans -o ./Output --gpu 0
 ```
 
-Replace both paths with aligned images from the same case. To retain the copies needed
-for uncertainty, pass `-uncertainty` to `infer`. The `uncertainty` command consumes that
-saved stack, not the original input image. See {doc}`../reference/cli` for the options.
+Each image is a case, numbered in the order of the file names: `P000` is the first, `P001` the second. Each result is in
+`Output/ImpactSeg-coarse-3d/Output/P000/`, `P001/`… and the command lists them all.
 
-## Inspect a result
+For an app that reads two images of the same patient, repeat `-i`, once per image: `-i t1.nii.gz -i t2.nii.gz`.
 
-`inspect` asks {doc}`KonfAI Scout <scout>` (`pip install "konfai-scout[scout]"`)
-to look at a result the way a reader does in a viewer. For each case it writes a report of what is wrong and where:
-`report.md`, `report.json` with each error's box in millimetres, and the views it looked at. The app needs nothing
-extra: its `task` (a segmentation, a registration or a synthesis) and the names of its labels are enough.
+`--output-format nii.gz` writes NIfTI files instead of `.mha`.
+
+## Which app for what
+
+| To get | From | App | Graphics memory |
+| --- | --- | --- | --- |
+| 11 body regions | CT, MR, CBCT | `HCedric/IMPACTSeg:coarse-3d` | 0.9 GiB |
+| 126 structures | CT, MR, CBCT | `HCedric/IMPACTSeg:fine-3d` | 8.6 GB |
+| the same, lighter | CT, MR, CBCT | `HCedric/IMPACTSeg:fine-2.5d` | 5.5 GB |
+| 117 structures | CT | `VBoussot/TotalSegmentator-KonfAI:total` | 9.4 GiB |
+| the same, coarser and lighter | CT | `VBoussot/TotalSegmentator-KonfAI:total-3mm` | 7.7 GiB |
+| 50 structures | MR, CT | `VBoussot/TotalSegmentator-KonfAI:total_mr` | 7.7 GiB |
+| 40 structures | MR, CT | `VBoussot/MRSegmentator-KonfAI:MRSegmentator` | 12.3 GiB |
+| jaws, teeth, mandibular canal | CT, CBCT | `VBoussot/DentalSegmentator-KonfAI:DentalSegmentator` | 10.2 GiB |
+| a synthetic CT | MR | `VBoussot/ImpactSynth:MR` | fits itself to the card, from 8 GB |
+| a synthetic CT | CBCT | `VBoussot/ImpactSynth:CBCT` | fits itself to the card, from 8 GB |
+| one lesion, from clicks or a box | CT, MR, PET | `HCedric/IMPACT-Seg-Lesion:IMPACT-Seg-Lesion` | 1.2 GiB |
+| two images aligned | any pair | {doc}`registration` | see that page |
+
+The memory is the peak on one CT of 512 × 512 pixels and 325 slices, on a card of 24 GB; on 531 slices for `fine-3d` and
+`fine-2.5d`, on 64 for IMPACT-Seg-Lesion, and on a CBCT of 308 × 307 × 88 pixels for DentalSegmentator. KonfAI takes
+larger batches when the card has room, so a smaller card needs less. The page of each app in
+[the repository](https://github.com/fideus-labs/KonfAI/tree/main/apps) says more.
+
+The [Apps page](https://fideus-labs.github.io/KonfAI/apps.html) shows every published app, among them other authors'
+methods ported to KonfAI, such as SynthSeg, MedSAM2 and nnInteractive. In a terminal:
 
 ```bash
-konfai-apps inspect VBoussot/ImpactSynth:MR -i ./mr.mha -i ./prediction.mha --gt ./reference_ct.mha --gpu 0
+konfai-apps list VBoussot/ImpactSynth       # the apps of a repository
+konfai-apps show VBoussot/ImpactSynth:MR    # what one app does, needs and lets you change
 ```
 
-`-i` takes what the app read, in its order, then what it wrote. `--gt` takes the reference, when there is one:
-errors are then measured against it. `--provider` chooses who reads:
+## When it does not fit on the graphics card
 
-| `--provider` | Reads with | Needs |
-| --- | --- | --- |
-| `scout` (the default) | KonfAI Scout's own model, on this machine: no image leaves it | a GPU of 24 GB (`--gpu`), `vllm` on the `PATH` |
-| `codex`, `claude-code` | ChatGPT or Claude, under your login | the Codex CLI or Claude Code, `--allow-cloud-images` |
-| `anthropic`, `openai` | the API (`--model`), or a server of yours (`--base-url`) | a key and `--allow-cloud-images`, or the server |
-| `mock` | a heuristic, no model | nothing |
+KonfAI first tries by itself with fewer patches at a time. If the run still ends with `out of GPU memory`, try in this
+order:
 
-A finding is a place to look at, not a verdict.
+1. a lighter app of the table above;
+2. `--ensemble 1`: one model instead of the five that several apps combine;
+3. `--batch-size 1`;
+4. `--cpu 1`: slower, in the memory of the computer.
 
-`pipeline --inspect PROVIDER` ends with this inspection of what it predicted, written to `Inspections/` in its
-output. For a segmentation or a synthesis, `--gt` is its reference. A registration is inspected there without a
-reference and without a mask.
+## Score a result
 
-## Read an image from object storage
-
-An OME-Zarr store in object storage is read where it is, chunk by chunk. Install the `s3` extra with
-`pip install "konfai[s3]"` and set the usual credentials: `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`,
-`FSSPEC_S3_ENDPOINT_URL` for another S3 endpoint, `FSSPEC_S3_ANON=true` for a public bucket.
+With a reference for the same image, `eval` compares the two:
 
 ```bash
-konfai-apps infer HCedric/IMPACTSeg:coarse-3d -i s3://bucket/study/scan.ome.zarr -o ./Output --gpu 0
+konfai-apps eval HCedric/IMPACTSeg:coarse-3d \
+  -i ./Output/ImpactSeg-coarse-3d/Output/P000/Output.mha --gt ./reference.nii.gz -o ./Scores
 ```
 
-Only a store is read in place. A `.mha` or `.nii.gz` in a bucket is a whole file: copy it first. The
-output is always written locally.
+The scores are in `Scores/ImpactSeg-coarse-3d/Metric_TRAIN.json`: the Dice of each label for a segmentation. The reference
+must use the label numbers of the app; those of other apps are under `terminology` in their `app.json`. For a synthetic
+CT, give the real CT as `--gt`.
 
-## Run on a server or from Slicer
+With several cases, give the results after one `-i` and the references after one `--gt`, in the same order.
 
-A remote run uploads the inputs, streams logs and downloads the result. Install
-`"konfai-apps[server]"` on the server and follow the {doc}`server reference <../reference/app-server-api>`
-for its app allowlist, authentication and deployment.
+## Go further
 
-In 3D Slicer 5.10 or later, open the Extensions Manager and install **PyTorch** and
-**KonfAI** ([SlicerKonfAI](https://github.com/vboussot/SlicerKonfAI)), or **ImpactReg**
-([SlicerImpactReg](https://github.com/vboussot/SlicerImpactReg)) for a registration. They run
-apps locally or on a server and load the outputs into the scene.
-
-## The ecosystem around an app
-
-| Tool | Use it to |
+| To | See |
 | --- | --- |
-| KonfAI | Train, predict, evaluate or prepare data from a configuration |
-| KonfAI Apps | Run and distribute a packaged workflow |
-| KonfAI MCP | Operate those workflows through MCP tools |
-| KonfAI Studio | Use those tools through a chat interface |
-| KonfAI Scout | Inspect a result and report where it is wrong |
-
-To adapt weights or distribute your own model, continue with {doc}`packaging-apps`.
+| Look for errors in a result, without a reference | {doc}`scout` |
+| Estimate the uncertainty of a result, combine apps, change a setting | {doc}`../reference/cli` |
+| Run in 3D Slicer (5.10 or later) | Install **PyTorch** and **KonfAI** from its Extensions Manager ([SlicerKonfAI](https://github.com/vboussot/SlicerKonfAI)); for a registration, **ImpactReg** |
+| Run on another machine | {doc}`../reference/app-server-api` |
+| Read an OME-Zarr image from object storage | {doc}`../reference/components/storage-backends` |
+| Run without a network | `konfai-apps download APP` first, once |
+| Keep the same version | `owner/repository@revision:app`. Without a revision, KonfAI takes the one of its own version, then `main` |
+| Run it cell by cell, with an image to download | the [notebooks](../examples/index.md) |
+| Publish your own model | {doc}`packaging-apps` |

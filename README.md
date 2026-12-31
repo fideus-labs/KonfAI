@@ -169,9 +169,9 @@ that case then has to fit the budget.
 Four small CT volumes, one CPU, nothing to download. The last step checks the files the run wrote.
 
 ```bash
-git clone https://github.com/fideus-labs/KonfAI.git
 python -m venv .venv && . .venv/bin/activate
-python -m pip install "./KonfAI[itk]"
+python -m pip install "konfai[imaging]"
+git clone --branch "v$(konfai --version)" https://github.com/fideus-labs/KonfAI.git
 cp -r KonfAI/examples/Segmentation/TwoClasses konfai-first-run && cd konfai-first-run
 
 export OMP_NUM_THREADS=1
