@@ -1,22 +1,19 @@
 # Prepare a dataset
 
-The TRANSFORM workflow prepares data: it reads a dataset, runs a chain of
-transforms over it and writes a dataset. Run it before a training, or instead
-of one:
+`konfai TRANSFORM` reads the images of a dataset, applies a list of transforms to each case and writes a new dataset: the
+same spacing for every case, another format, clipped intensities, or several cases merged into one.
 
 ```bash
-konfai TRANSFORM --config Transform.yml --plan   # what it would do
+konfai TRANSFORM --config Transform.yml --plan   # print what it would do
 konfai TRANSFORM --config Transform.yml          # do it
 ```
 
-It uses the same engine as the other workflows: the chain streams when it can,
-so a cohort larger than your RAM is a normal cohort. Plan before you run. A case
-whose output already exists is skipped, so an interrupted run resumes.
+A case already written is skipped, so a run that stopped can be started again. An image larger than your memory is
+processed piece by piece, unless a transform needs the whole of it: `--plan` says so.
 
-## Preprocess a cohort once
+## Prepare every case
 
-The everyday use is to bring a whole dataset onto one grid, in one pass, in a
-format that streams later.
+This `Transform.yml` brings every CT to a spacing of 1 mm and writes OME-Zarr:
 
 ```yaml
 Transformer:
@@ -32,12 +29,13 @@ Transformer:
               Write:    {dataset: ./Out:omezarr}
 ```
 
-That writes `./Out/<case>/CT_iso.ome.zarr/` for each case, one slab at a time.
+It writes `./Out/<case>/CT_iso.ome.zarr/` for each case. The transforms run in the order of the list, and `Write` ends it.
+{doc}`../reference/components/transforms` lists them.
 
-## Fold a cohort into one volume
+## Merge the cases into one image
 
-A `Reduce` combines the cases voxel by voxel into one volume. Stages before it run per case, stages after it
-once on the result, and memory stays at a few regions whatever the cohort's size.
+`Reduce` combines all the cases pixel by pixel into one image, such as the median of a population. The transforms before it
+run on each case, those after it on the result.
 
 ```yaml
 transforms:
@@ -46,30 +44,28 @@ transforms:
   Write:    {dataset: ./Template:mha}
 ```
 
-`Resample` puts every case on one grid, through the registration already solved for it (`transforms:`), so
-the fold combines corresponding anatomy. `grid: strict` checks the grids; only the registration makes the
-anatomy correspond.
+`Resample` first puts every case on the grid of `atlas_000`, through a registration computed before (`transforms:`), so that
+the same pixel is the same place of the body in every case. `grid: strict` checks that the grids match.
 
-<ul class="kf-example-grid kf-example-grid--compact" aria-label="Four registered pelvis CT cases folded into one volume">
-  <li><figure class="kf-example-card"><a class="kf-example-media" href="../_static/gallery/capabilities/fold-source.png"><img src="../_static/gallery/capabilities/fold-source.png" alt="One of the four pelvis CT cases of the cohort." width="460" height="460" loading="lazy" decoding="async"></a><figcaption><span class="kf-example-step">IN</span><strong>One of four cases</strong><span>Each carried onto the reference by its own registration.</span></figcaption></figure></li>
-  <li><figure class="kf-example-card"><a class="kf-example-media" href="../_static/gallery/capabilities/fold-median.png"><img src="../_static/gallery/capabilities/fold-median.png" alt="The median template built from the four registered cases." width="460" height="460" loading="lazy" decoding="async"></a><figcaption><span class="kf-example-step">OUT</span><strong>Median template</strong><span>One volume, whatever the cohort's size.</span><span class="kf-example-stats">operator: Median</span></figcaption></figure></li>
-  <li><figure class="kf-example-card"><a class="kf-example-media" href="../_static/gallery/capabilities/fold-std.png"><img src="../_static/gallery/capabilities/fold-std.png" alt="Voxel-wise standard deviation across the cohort: high at the body outline, low in the aligned interior." width="460" height="460" loading="lazy" decoding="async"></a><figcaption><span class="kf-example-step">OUT</span><strong>Where the cohort varies</strong><span>Same chain, one word changed.</span><span class="kf-example-stats">operator: Std</span></figcaption></figure></li>
+<ul class="kf-example-grid kf-example-grid--compact" aria-label="Four registered pelvis CT cases merged into one image">
+  <li><figure class="kf-example-card"><a class="kf-example-media" href="../_static/gallery/capabilities/fold-source.png"><img src="../_static/gallery/capabilities/fold-source.png" alt="One of the four pelvis CT cases of the dataset." width="460" height="460" loading="lazy" decoding="async"></a><figcaption><span class="kf-example-step">IN</span><strong>One of four cases</strong><span>Each carried onto the reference by its own registration.</span></figcaption></figure></li>
+  <li><figure class="kf-example-card"><a class="kf-example-media" href="../_static/gallery/capabilities/fold-median.png"><img src="../_static/gallery/capabilities/fold-median.png" alt="The median template built from the four registered cases." width="460" height="460" loading="lazy" decoding="async"></a><figcaption><span class="kf-example-step">OUT</span><strong>Median template</strong><span>One image, whatever the number of cases.</span><span class="kf-example-stats">operator: Median</span></figcaption></figure></li>
+  <li><figure class="kf-example-card"><a class="kf-example-media" href="../_static/gallery/capabilities/fold-std.png"><img src="../_static/gallery/capabilities/fold-std.png" alt="Standard deviation of each pixel over the cases: high at the body outline, low in the aligned interior." width="460" height="460" loading="lazy" decoding="async"></a><figcaption><span class="kf-example-step">OUT</span><strong>Where the cases differ</strong><span>Same chain, one word changed.</span><span class="kf-example-stats">operator: Std</span></figcaption></figure></li>
 </ul>
 
-`operator` picks how the cases combine: `Mean`, `Median` and `Std` over
-intensities, `Concat` to stack them side by side, and `Vote` for label maps.
+`operator` says how they are combined: `Mean`, `Median` or `Std` for intensities, `Vote` for label maps, `Concat` to stack them.
 
-<ul class="kf-example-grid kf-example-grid--compact" aria-label="The same label maps folded with Vote and with Mean">
-  <li><figure class="kf-example-card"><a class="kf-example-media" href="../_static/gallery/capabilities/fold-vote.png"><img src="../_static/gallery/capabilities/fold-vote.png" alt="Label maps folded with Vote: each structure keeps one label." width="460" height="460" loading="lazy" decoding="async"></a><figcaption><span class="kf-example-step">Vote</span><strong>Labels that exist</strong><span>The label the most cases agree on, per voxel.</span><span class="kf-example-stats">KEEPS uint8</span></figcaption></figure></li>
-  <li><figure class="kf-example-card"><a class="kf-example-media" href="../_static/gallery/capabilities/fold-labelmean.png"><img src="../_static/gallery/capabilities/fold-labelmean.png" alt="The same label maps folded with Mean: structures smeared into labels that were in no input." width="460" height="460" loading="lazy" decoding="async"></a><figcaption><span class="kf-example-step">Mean</span><strong>Labels that do not</strong><span>The average of labels 16 and 17 is 16.5, a structure nobody has.</span><span class="kf-example-stats">float32 · 82 DISTINCT VALUES</span></figcaption></figure></li>
+<ul class="kf-example-grid kf-example-grid--compact" aria-label="The same label maps merged with Vote and with Mean">
+  <li><figure class="kf-example-card"><a class="kf-example-media" href="../_static/gallery/capabilities/fold-vote.png"><img src="../_static/gallery/capabilities/fold-vote.png" alt="Label maps merged with Vote: each structure keeps one label." width="460" height="460" loading="lazy" decoding="async"></a><figcaption><span class="kf-example-step">Vote</span><strong>Labels that exist</strong><span>For each pixel, the label most cases agree on.</span><span class="kf-example-stats">KEEPS uint8</span></figcaption></figure></li>
+  <li><figure class="kf-example-card"><a class="kf-example-media" href="../_static/gallery/capabilities/fold-labelmean.png"><img src="../_static/gallery/capabilities/fold-labelmean.png" alt="The same label maps merged with Mean: structures smeared into labels that were in no input." width="460" height="460" loading="lazy" decoding="async"></a><figcaption><span class="kf-example-step">Mean</span><strong>Labels that do not</strong><span>The average of labels 16 and 17 is 16.5, a structure nobody has.</span><span class="kf-example-stats">float32 · 82 DISTINCT VALUES</span></figcaption></figure></li>
   </ul>
 
-Both are real folds of the same four label maps: `Vote` keeps the dtype and picks
-a label from the input, `Mean` widens to float32 and invents the rest.
+The same four label maps, twice: use `Vote` for labels, because a mean of labels is not a label.
 
 ## Turn one case into many
 
-`Expand` does the opposite, 1 to N: stages before it run once per case, stages after it once per copy.
+`Expand` does the opposite: it makes several copies of each case. The transforms before it run once per case, those after it
+once per copy.
 
 ```{raw} html
 <div class="kf-diagram kf-fans">
@@ -80,7 +76,7 @@ a label from the input, `Mean` widens to float32 and invents the rest.
       <svg viewBox="0 0 12 6" preserveAspectRatio="none" aria-hidden="true"><path d="M0 1 12 3M0 3h12M0 5 12 3"/></svg>
       <b>Reduce</b>
       <i class="kf-arrow" aria-hidden="true"></i>
-      <ul><li>one volume, named by <code>output</code></li></ul>
+      <ul><li>one image, named by <code>output</code></li></ul>
     </div>
   </figure>
   <figure class="kf-fan kf-h-violet">
@@ -96,8 +92,7 @@ a label from the input, `Mean` widens to float32 and invents the rest.
 </div>
 ```
 
-A chain changes its cardinality at most once. To augment a cohort and then fold
-it, use two runs: the second reads the first one's output.
+This writes eight rotated copies of each case:
 
 ```yaml
 transforms:
@@ -107,53 +102,40 @@ transforms:
   Write:  {dataset: ./Augmented:omezarr}
 ```
 
-An image chain and its mask chain produce matching copies when they start from the
-same grid, apply the same spatial stages before `Expand` (a `Crop` in one chain only
-breaks it), use the same `Expand` (`nb`, `pattern`, and the same `seed` or none with
-the same `manual_seed`) and list the same spatial draws with the same parameters in
-the same order: copy `k` of the mask then carries copy `k` of the image's rotation. Each draw is derived from the seed,
-the case's name and its rank among the chain's draws, so a case keeps its
-copies whatever subset of the cohort the run covers.
+**An image and its mask** get the same rotation in copy `k` when both lists have:
+
+- the same starting grid, and the same changes of geometry before `Expand`;
+- the same `Expand` (`nb`, `pattern`, and `seed` if you set one);
+- the same random transforms, with the same values, in the same order;
+- the same `manual_seed`, if they are in two runs and `Expand` has no `seed`.
+
+A list holds one `Reduce` or one `Expand`, not both. To make copies and then merge them, use two runs.
 
 ## Write for another tool
 
-A `Write` names a format, and one of them is not an image. `:itktransform`
-stores a displacement field as an ITK transform file, which 3D Slicer and any
-ITK consumer open directly. It is written region by region, so the field never
-has to fit in memory:
+`:itktransform` writes a displacement field as an ITK transform file, which 3D Slicer opens:
 
 ```yaml
 transforms:
   Write: {dataset: ./Fields:itktransform}   # -> ./Fields/<case>/DVF.h5
 ```
 
-`Save` and `Write` also build OME-NGFF pyramids on the way out with
-`scale_factors: [4]`, so a viewer gets its coarse levels while writing.
+For OME-Zarr, `scale_factors: [4]` in `Write` also writes the reduced levels that a viewer needs.
 
 ## Read the plan
 
-Every run prints its plan before touching data, and `--plan` prints it and stops.
-Each case gets a verdict:
+`--plan` says for each case how it would be processed:
 
 ```text
   CT -> CT_iso: 120 case(s) -- 100 STREAM, 18 LOAD, 2 WHOLE-VOLUME, 0 SKIP (output already written)
 ```
 
-The plan asks these questions in order, and the first yes gives the verdict:
-
-| Question | Verdict | Meaning |
-| --- | --- | --- |
-| Is the output already written? | `SKIP` | The run resumes where it stopped. |
-| Does the chain hold a `Reduce`? | `REDUCE` | The cohort is folded. |
-| Does a stage need the whole volume? | `WHOLE-VOLUME` | The plan names the stage. |
-| Does the format read regions, or is the case over the budget? | `STREAM` | The case is read and written region by region. |
-| Otherwise | `LOAD` | The format cannot read regions (GIPL, TIFF) and the case fits the budget, so it is read once. |
-
-The run's log in `./Transforms/<name>/` holds the full plan.
+`STREAM` cases are processed piece by piece, and `LOAD` cases fit in memory. `WHOLE-VOLUME` means that a transform needs the
+whole image: the plan names it. {doc}`../config_guide/transform` explains each word, and what to do.
 
 ## In Python
 
-The same workflow is a function, and a chain is a list of stage objects:
+The same workflow is a function, which takes the transforms as a list:
 
 ```python
 import konfai
@@ -168,11 +150,8 @@ konfai.transform("template", "./Cohort:mha",
 `konfai.plan_transform(...)` takes the same arguments and returns the plan
 without running anything. See {doc}`python-api`.
 
-## Next steps
+## Next
 
-- {doc}`../examples/transform`: both configs above, runnable, on data it
-  generates itself in about a minute.
-- {doc}`../config_guide/transform`: every key, every refusal, and the
-  cardinality rules in full.
-- {doc}`../reference/components/transforms`: the catalogue of stages.
-- {doc}`large-images`: what decides whether a chain streams.
+- {doc}`../examples/transform`: both configs, ready to run on images they write themselves.
+- {doc}`../config_guide/transform`: every key of `Transform.yml`.
+- {doc}`large-images`: images larger than memory.

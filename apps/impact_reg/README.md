@@ -38,8 +38,8 @@ A registration run combines:
 - ⚡ **Fast registration** powered by [KonfAI](https://github.com/fideus-labs/KonfAI)
 - 🤗 **Automatic preset, parameter-map, and model download** from Hugging Face
 - 🧩 **Multi-preset ensembling** (transforms averaged into a single displacement field)
-- 📏 **Large images**: a pair too large for the memory is registered whole on a grid sized to fit, then refined on
-  native tiles by the presets with a stage that reads the pair locally; the outputs are on the native fixed grid
+- 📏 **Large images**: a pair too large for the memory registers at native resolution by boxes, never held whole; the
+  outputs are on the native fixed grid
 - 🧠 **Semantic IMPACT metric** on deep features from pretrained segmentation / foundation models
 - 📐 **Evaluation workflows** against image, segmentation, and landmark references
 - 🧾 **Multi-format compatibility:** every format ITK reads, DICOM series, and **OME-Zarr** stores (the moved image
@@ -273,8 +273,8 @@ Two mouse brains imaged by ExaSPIM light-sheet microscopy at the Allen Institute
 841260, fixed, and 823508, moving, from the public `aind-open-data` bucket), registered from OME-Zarr to OME-Zarr at
 three levels of their pyramid on one **NVIDIA RTX PRO 5000 Blackwell Laptop GPU (24 GB)**, with at most 64 GB of RAM,
 in a fresh environment as pip installs it. The time is the whole `register` command, the moved image at native
-resolution included; the tiles are those of [Large images](#-large-images), for a pair larger than what the preset
-registers whole.
+resolution included. A pair larger than what the preset registers whole was run with `--out-of-core tiled`; the default
+now takes the sampled route there, not timed here (both in [Large images](#-large-images)).
 
 | Preset | **S** · 160 µm<br>128 × 332 × 443 | **M** · 80 µm<br>257 × 665 × 887 | **L** · 40 µm<br>514 × 1331 × 1775 |
 |---|---|---|---|

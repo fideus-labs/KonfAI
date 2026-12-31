@@ -1,4 +1,4 @@
-# Inspect a result with Scout
+# KonfAI Scout
 
 A score says how good a result is. KonfAI Scout says where it is wrong and why. It reads one segmentation,
 registration or synthesis result the way a person does at a viewer: it looks at slices, zooms on what looks
@@ -84,7 +84,14 @@ its loop has run: the report says when the cap could not stop it.
 
 ## From an app, a chat or Studio
 
-- `konfai-apps inspect` runs the same inspection on a result of an app. See {doc}`apps`.
+- `konfai-apps inspect` inspects the result of an app, whose task and labels it knows. After `-i`, give what the app read,
+  then what it wrote:
+
+  ```bash
+  konfai-apps inspect VBoussot/ImpactSynth:MR -i ./mr.mha -i ./prediction.mha --gt ./reference_ct.mha --gpu 0
+  ```
+
+  `konfai-apps pipeline --inspect PROVIDER` does it at the end of a run.
 - An agent asks for one through the MCP server. See {doc}`mcp`.
 - In {doc}`studio`, ask "Inspect this result with Scout": the report opens in the **Scout** tab. The same
   reports have a page of their own at `/?app=scout`, beside Studio at `http://127.0.0.1:8730`.

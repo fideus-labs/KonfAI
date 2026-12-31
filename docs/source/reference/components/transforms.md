@@ -1,7 +1,7 @@
 # Transforms
 
-Transforms are deterministic processing stages (`konfai/data/transform/`). They run in every workflow, on
-the whole case (`transforms:`) or on each patch (`patch_transforms:`), under a dataset group:
+A transform prepares an image. List them under a group of the dataset: they run in this order, on the whole image
+(`transforms`) or on each patch (`patch_transforms`):
 
 ```yaml
 Dataset:
@@ -10,17 +10,19 @@ Dataset:
       groups_dest:
         CT:
           transforms:
-            Standardize: {}
+            Resample: {spacing: [1.5, 1.5, 1.5]}    # in mm, in the order x, y, z
+            Clip: {min_value: -1000, max_value: 1000}
+            Standardize: {inverse: false}
           is_input: true
 ```
 
-The {doc}`../../examples/visual-gallery` shows each one on real images.
+The {doc}`../../examples/visual-gallery` shows some of them on a CT.
 
 In the tables below:
 
-- **Shape**: the stage changes the spatial shape.
-- **Inv**: the stage can be undone with `inverse: true` (to bring a prediction back to the original space).
-- **Stream**: the stage works region by region, so the case never has to be loaded whole
+- **Shape**: the transform changes the size of the image.
+- **Inv**: a prediction can undo it on its output, with `inverse: true`.
+- **Stream**: it works region by region, so the image never has to be whole in memory
   ({doc}`../../usage/large-images`).
 
 `†` changes the number of channels, not the spatial shape. `‡` changes the tensor's rank, so the case is
@@ -42,7 +44,7 @@ loaded whole.
 
 | Name | Purpose | Key arguments (defaults) | Shape | Inv | Stream |
 | --- | --- | --- | --- | --- | --- |
-| `Resample` | Change the grid, and optionally apply a map ({doc}`../../config_guide/transform`). | `spacing`, `scale`, `shape`, `reference`, `reference_group`, `reference_dataset`, `transforms`, `field`, `field_group`, `align="extent"`, `interpolation=None`, `fill=0.0`, `inverse=True`, `inverse_interpolation=None`, `grid="konfai"`, `inverse_fill=None`, `antialias=None`, `antialias_border="mirror"`, `antialias_sigma=0.0`, `tolerance=0.0`, `case_axis_first=False` ([values](#resample-options)) | yes | yes (the grid change) | yes |
+| `Resample` | Change the grid, and optionally apply a map ({doc}`../../config_guide/transform`). | `spacing`, `scale`, `shape`, `reference`, `reference_group`, `reference_dataset`, `transforms`, `field`, `field_group`, `align="extent"`, `interpolation=None`, `fill=0.0`, `inverse=True`, `inverse_interpolation=None`, `grid="konfai"`, `inverse_fill=None`, `antialias=None`, `antialias_border="mirror"`, `antialias_sigma=0.0`, `tolerance=0.0`, `case_axis_first=False` ([what each one does](#resample-options)) | yes | yes (the grid change) | yes |
 | `TransformPoints` | Push landmarks (`[N, 3]`, LPS) through stored transforms. This is the map a `Resample` with the same `transforms` pulls an image back through, so fixed landmarks land in the moving image (a registration's TRE). | `transforms` | no | no | no |
 | `Displace` | Move landmarks by the case's displacement field: `TransformPoints` of that one group. | `field_group="DVF"` | no | no | no |
 | `TransformToField` | A case's transform as a displacement field, so the metrics of a field can read it. A stored field is kept as it is. An affine, a B-spline or their composite is sampled on the grid of `reference_group` (the fixed image). | `group="Volume_0", reference_group="Reference_0"` | grid, channels | no | a stored field |

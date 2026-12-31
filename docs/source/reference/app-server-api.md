@@ -1,10 +1,30 @@
 # App server HTTP API
 
-`konfai-apps-server` serves packaged apps as remote, asynchronous jobs. It comes
-with the `server` extra (`pip install "konfai-apps[server]"`) and runs the FastAPI
-app `konfai_apps.app_server:app`. This page lists every endpoint. Start the server
-with the options in {doc}`cli`, then drive it with `KonfAIAppClient`
-({doc}`../usage/python-api`) or plain HTTP.
+`konfai-apps-server` runs apps for other machines: they send an image, the server runs the app and gives the result back.
+
+## Start a server
+
+On the machine with the GPU, list the apps it may run, choose a token, and start it:
+
+```bash
+python -m pip install "konfai[imaging]" "konfai-apps[server]"
+echo '{"apps": ["VBoussot/ImpactSynth:CBCT"]}' > apps.json
+export KONFAI_API_TOKEN=choose-a-long-secret
+konfai-apps-server --host 0.0.0.0 --port 8000 --apps apps.json
+```
+
+From another machine, with the same token:
+
+```bash
+export KONFAI_API_TOKEN=choose-a-long-secret
+konfai-apps infer VBoussot/ImpactSynth:CBCT -i ./cbct.mha -o ./Output --gpu 0 --host my-server --port 8000
+```
+
+These two commands speak plain HTTP: the token and the images travel in the clear. Outside a network you trust, give the
+server `--ssl-certfile` and `--ssl-keyfile`, and the client `--https`.
+
+`--gpu 0` is then the GPU of the server. {doc}`cli` lists the options of the server. The rest of this page is for a program
+that talks to it over HTTP; from Python, use `KonfAIAppClient` ({doc}`../usage/python-api`).
 
 ## Authentication
 
@@ -154,7 +174,7 @@ removes their files.
 ### Interactive sessions
 
 A session keeps one app's model loaded between predictions, for a front end that predicts after each prompt
-(3D Slicer's interactive mode). It takes the events of `konfai-apps infer <app> --session` ([the CLI](cli.md)): an
+(3D Slicer's interactive mode). It takes the events of `konfai-apps infer <app> --session` ({doc}`app-sessions`): an
 image is sent once, by an `Image` event; each object's prompts and last mask by an `Object` event, answered with the
 `Prediction` it caused.
 
