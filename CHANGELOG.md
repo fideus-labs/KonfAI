@@ -3,6 +3,18 @@
 Each version's section is the body of its GitHub Release. How a section is written:
 [Cutting a release](docs/source/development.md#cutting-a-release).
 
+## Unreleased
+
+### ✨ Features
+
+- `app.json`'s `default_tta`: the test-time copies the authors run by default, which `konfai-apps infer` and a session
+  make when `--tta` is not given. `tta` stays the most an app allows, and `--tta 0` asks for none.
+- `Resample(grid: ceil_nifti)`: lab2im's `resample_volume` to the voxel on a tilted case too.
+
+### 🐛 Bug Fixes
+
+- A preset may set a key the app names among its `parameters`.
+
 ## v1.9.2 (2026-12-28)
 
 ### 💥 Breaking changes

@@ -42,7 +42,7 @@ any repository. See {doc}`../usage/python-api`.
 | Method | Path | Response |
 | --- | --- | --- |
 | `GET` | `/repo_apps_list` | `{"apps":[str,…]}`: the configured allowlist |
-| `GET` | `/repo_apps/{app_id}` | App metadata & capabilities (display name, description, `task`, `checkpoints_name`, `maximum_tta`, `mc_dropout`, `patch_size`, `inputs`/`outputs`, `terminology`, …). 404 if not allowlisted. |
+| `GET` | `/repo_apps/{app_id}` | App metadata & capabilities (display name, description, `task`, `checkpoints_name`, `maximum_tta`, `default_tta`, `mc_dropout`, `patch_size`, `inputs`/`outputs`, `terminology`, …). 404 if not allowlisted. |
 | `GET` | `/repo_apps_config/{app_id}` | `application/zip` of the app's config files (no weights). |
 
 ### Job submission
@@ -79,7 +79,7 @@ group. Each size is a positive integer and they add up to the files sent, else
 **422**.
 
 - **infer**: `inputs` (files, required), `inputs_groups`, `ensemble` (0),
-  `ensemble_models` (CSV), `tta` (0), `mc` (0), `uncertainty` (false),
+  `ensemble_models` (CSV), `tta` (the app's `default_tta`), `mc` (0), `uncertainty` (false),
   `prediction_file` (`Prediction.yml`), `dense_transforms` (false), `gpu` (CSV), `cpu` (1), `quiet` (false).
 - **evaluate**: `inputs`, `gt` (files, required), `mask` (files), the matching
   `*_groups`, `evaluation_file` (`Evaluation.yml`), `gpu`/`cpu`/`quiet`.

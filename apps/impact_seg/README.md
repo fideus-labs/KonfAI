@@ -127,7 +127,7 @@ impact-seg-konfai pipeline fine-3d -i image.nii.gz --gt reference_mask.nii.gz --
 | `-i`, `--inputs` | Input file(s) or a dataset directory | *required* |
 | `-o`, `--output` | Output directory | `./Output/` |
 | `--ensemble` | Number of models to ensemble (`segment` / `pipeline`) | `0` |
-| `--tta` | Number of test-time augmentations (`segment` / `pipeline`) | `0` |
+| `--tta` | Number of test-time augmentations (`segment` / `pipeline`) | the app's own |
 | `-uncertainty` | Also write the inference stack (`segment` / `pipeline`) | `False` |
 | `--gt` | Reference labels: required by `eval`, optional in `pipeline` | *unset* |
 | `--mask` | Evaluation mask(s) (`eval` / `pipeline`) | *unset* |
@@ -135,7 +135,7 @@ impact-seg-konfai pipeline fine-3d -i image.nii.gz --gt reference_mask.nii.gz --
 | `--cpu` | Number of CPU worker processes | *unset* |
 | `-q`, `--quiet` | Suppress console output | `False` |
 
-> When `--ensemble` and `--tta` are left at `0`, the values declared in the app bundle (`app.json`) are used.
+> Without `--ensemble` and `--tta`, the values the app bundle declares (`app.json`) are used.
 > The models take no `--tta`: their labels are sided (left and right kidney, ribs), which a
 > mirrored copy swaps.
 

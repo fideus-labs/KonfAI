@@ -122,7 +122,11 @@ def _add_members(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_copies(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--tta", type=int, default=0, help="Number of Test-Time Augmentations.")
+    parser.add_argument(
+        "--tta",
+        type=int,
+        help="Number of test-time copies (default: the app's own, app.json 'default_tta'; 0 for none).",
+    )
     parser.add_argument(
         "--mc", type=int, default=0, help="Monte Carlo dropout: not implemented, any value but 0 is refused."
     )

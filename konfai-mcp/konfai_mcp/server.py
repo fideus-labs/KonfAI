@@ -1274,7 +1274,7 @@ _RUN_CPU_DESC = (
     "Worker processes on CPU (KonfAI --cpu; 1 is one plain process); excludes gpu. Both omitted: one CPU process."
 )
 _APP_FORCE_UPDATE_DESC = "Re-download the app files instead of reusing the local cache."
-_APP_TTA_DESC = "Number of test-time augmentations (0 disables; see the app's maximum_tta)."
+_APP_TTA_DESC = "Number of test-time augmentations, up to the app's maximum_tta (default: its default_tta; 0 disables)."
 _APP_ENSEMBLE_DESC = "Number of checkpoints to ensemble; 0 with no ensemble_models uses every app checkpoint."
 _APP_ENSEMBLE_MODELS_DESC = "Explicit checkpoint names to ensemble (see describe_app checkpoints; overrides ensemble)."
 _APP_PATCH_SIZE_DESC = "Force the inference patch size (overrides the app's config default)."

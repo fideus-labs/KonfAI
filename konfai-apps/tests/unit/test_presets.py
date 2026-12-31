@@ -359,6 +359,22 @@ def test_a_preset_sets_no_seed_data_or_output(tmp_path: Path, name: str) -> None
     assert info.save_preset("fine", "", ["Predictor.Model.RegistrationNet.iterations=7"]).is_file()
 
 
+def test_a_preset_sets_a_stage_s_key_the_app_names_among_its_parameters(tmp_path: Path) -> None:
+    root = _app(tmp_path, {"soft": {"description": "Less blur", "set": ["sigma=0.55"]}})
+    path = "Predictor.Dataset.groups_src.Volume_0.sigma"
+    manifest = {**json.loads((root / "app.json").read_text()), "parameters": {"sigma": path}}
+    (root / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    (root / "Prediction.yml").write_text(
+        _CONFIG + "  Dataset:\n    groups_src:\n      Volume_0: {sigma: 1.0}\n", encoding="utf-8"
+    )
+    info = app_repository_module.get_app_repository_info(str(root), False)
+    info.use_preset("soft")
+    assert info._applied(None) == ["sigma=0.55"]
+    info._check(["sigma=0.55"], "preset 'soft'")
+    with pytest.raises(AppRepositoryError, match="the method's parameters"):
+        info.save_preset("bad", "", [f"{path}=0.55"])
+
+
 def test_a_preset_may_make_the_model_s_block_before_setting_one_of_its_parameters(tmp_path: Path) -> None:
     """A preset's names resolve against the config its earlier entries leave, as the run applies them."""
     root = _app(tmp_path)

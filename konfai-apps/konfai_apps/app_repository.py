@@ -1095,6 +1095,7 @@ class AppRepositoryInfo(ABC):
         patch_size: list[int] | None = None,
         task: str | None = None,
         previews: dict[str, Path] | None = None,
+        default_tta: int = 0,
     ) -> None:
         super().__init__()
         self._app_name = app_name
@@ -1104,6 +1105,7 @@ class AppRepositoryInfo(ABC):
         self._checkpoints_name = checkpoints_name
         self._checkpoints_name_available = checkpoints_name_available
         self._maximum_tta = maximum_tta
+        self._default_tta = default_tta
         self._mc_dropout = mc_dropout
         self._inputs = inputs
         self._outputs = outputs
@@ -1153,6 +1155,10 @@ class AppRepositoryInfo(ABC):
 
     def get_maximum_tta(self) -> int:
         return self._maximum_tta
+
+    def get_default_tta(self) -> int:
+        """The test-time copies of a run that names none: those the app's authors make."""
+        return self._default_tta
 
     def get_patch_size(self) -> list[int] | None:
         """The app's default inference patch size (per-dim), for UI patch controls; None if undeclared."""
@@ -1259,6 +1265,9 @@ class LocalAppRepository(AppRepositoryInfo):
             maximum_tta = int(app_repository_metadata["tta"])
         except Exception as exc:
             raise AppMetadataError("The field 'tta' must be an integer.") from exc
+        default_tta = app_repository_metadata.get("default_tta", 0)
+        if type(default_tta) is not int or not 0 <= default_tta <= maximum_tta:
+            raise AppMetadataError(f"The field 'default_tta' must be an integer from 0 to 'tta' ({maximum_tta}).")
 
         try:
             mc_dropout = int(app_repository_metadata["mc_dropout"])
@@ -1294,6 +1303,7 @@ class LocalAppRepository(AppRepositoryInfo):
             checkpoints_name=checkpoints_name,
             checkpoints_name_available=checkpoints_name_available,
             maximum_tta=maximum_tta,
+            default_tta=default_tta,
             mc_dropout=mc_dropout,
             inputs=inputs,
             outputs=outputs,
@@ -1596,8 +1606,13 @@ class LocalAppRepository(AppRepositoryInfo):
                 # A model parameter before an earlier override makes the model's block: no path a preset may not set.
                 # The ordered writer below resolves it, or refuses it, in its turn.
                 continue
-            # the root itself (Predictor.={...}) replaces the seed, the data and the outputs with the rest
-            if keys[:1] == [root] and (len(keys) == 1 or keys[1] in ("manual_seed", "Dataset", "outputs_dataset")):
+            # the root itself (Predictor.={...}) replaces the seed, the data and the outputs with the rest; a key the
+            # app names among its parameters is the method's, wherever it lies
+            if (
+                name not in self._parameters
+                and keys[:1] == [root]
+                and (len(keys) == 1 or keys[1] in ("manual_seed", "Dataset", "outputs_dataset"))
+            ):
                 raise AppRepositoryError(
                     f"The {what} of app '{self.get_name()}' sets '{name}': a preset sets the method's parameters, "
                     "never the seed, the data or the outputs.",
@@ -2584,6 +2599,7 @@ class AppRepositoryInfoFromRemoteServer(AppRepositoryInfo):
             checkpoints_name=list(data["checkpoints_name"]),
             checkpoints_name_available=list(data["checkpoints_name_available"]),
             maximum_tta=int(data["maximum_tta"]),
+            default_tta=int(data.get("default_tta", 0)),
             mc_dropout=int(data["mc_dropout"]),
             inputs=inputs,
             outputs=outputs,

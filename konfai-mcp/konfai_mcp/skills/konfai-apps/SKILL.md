@@ -53,7 +53,7 @@ and hours. Look for an app before training anything. Tool names are bare here; a
 
 - `ensemble`: how many checkpoints are averaged (`0`: all of them); `ensemble_models` names them. Time grows with
   the count.
-- `tta`: test-time augmentations, up to the app's `maximum_tta`.
+- `tta`: test-time augmentations, up to the app's `maximum_tta`; unset, the app's own number (`default_tta`).
 - Leave `patch_size`, `batch_size` and `max_voxels` unset: KonfAI sizes them from the free memory. Set one only
   after a run failed on memory. To compare two runs of the same app exactly, pass the same `batch_size` to both.
 - `gpu=[0]` picks a GPU, `gpu=[]` forces the CPU, `cpu` sets the worker processes.

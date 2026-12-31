@@ -19,7 +19,7 @@ are in `docs/source/reference/cli.md`. Give `--again` the second run of a method
 `--as instances` for instance maps, whose numbers mean nothing, `--as labels` for a label map stored as floats, which is
 otherwise measured as an image.
 
-- Run the app with the settings of the authors' run: `--tta N` when they mirror the case, `--ensemble 1` against one fold.
+- Run the app with the settings of the authors' run: `default_tta` in `app.json` when they mirror the case, `--ensemble 1` against one fold.
 - EXPECTED is on the case's grid, in the app's own label numbers and units. A step between the two (a map brought back to
   the image's grid, labels renumbered) belongs to the comparison: write down what it is.
 - Read the result:

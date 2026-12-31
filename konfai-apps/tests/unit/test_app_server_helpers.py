@@ -753,6 +753,9 @@ def test_get_app_info_reports_what_the_bundle_declares(monkeypatch: pytest.Monke
         def get_maximum_tta(self) -> int:
             return 0
 
+        def get_default_tta(self) -> int:
+            return 0
+
         def get_mc_dropout(self) -> int:
             return 0
 

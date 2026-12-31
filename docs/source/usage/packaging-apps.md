@@ -24,6 +24,9 @@ Create an `app.json` file with this content:
 }
 ```
 
+`tta` is the most test-time copies the app allows, and `default_tta` (0 when it is left out) how many a run makes when
+`--tta` is not given: write there the number the method's authors make by default.
+
 An app that declares `outputs` names each one after the `group` its `Prediction.yml` writes, which is the name
 of the file `infer` writes; its `display_name` is the name a viewer shows. An app whose output names another
 group is refused when it loads.
