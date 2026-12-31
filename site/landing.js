@@ -391,7 +391,7 @@ var embedded = function (ref, chain) { return '<script type="module" src="' + ED
 var WHERE = "  # its last line says where the result is";
 var COMMANDS = {
   pair: function (app) { // a registration: impact-reg-konfai reads IMPACT-Reg's repository unless told another. Its uncertainty is how two presets disagree
-    var first = app.preset ?? app.presets[0], pairs = [first].concat(app.presets.filter(function (p) { return p !== first; })).slice(0, 2).map(function (p) { return app.name + (p ? "#" + p : ""); }), named = pairs[0];
+    var first = app.preset || "", sets = function (p) { return String(((app.said.presets || {})[p] || {}).set || ""); }, pairs = [first].concat(app.presets.filter(function (p) { return sets(p) !== sets(first); })).slice(0, 2).map(function (p) { return app.name + (p ? "#" + p : ""); }), named = pairs[0];
     var wrote = "output/P000/" + (app.said.outputs && app.said.outputs.DisplacementField ? "DisplacementField.mha" : "Transform.h5");
     var home = app.ref.split(":")[0], away = home !== "VBoussot/ImpactReg", run = (away ? "KONFAI_IMPACTREG_REPO=" + word(home) + " " : "") + "impact-reg-konfai ", both = " -f fixed.nii.gz -m moving.nii.gz";
     var python = function (lines) { return script("from pathlib import Path\n" + (away ? 'import os\n\nos.environ["KONFAI_IMPACTREG_REPO"] = ' + JSON.stringify(home) + "  # before the import\n" : "") + "from impact_reg_konfai.impact_reg import ImpactRegKonfAIApp\n", "app = ImpactRegKonfAIApp()\n" + lines); };
@@ -504,7 +504,7 @@ var draw = function (app) { // the result under the plane of light. Past the pla
   return lit(viz);
 };
 var stem = function (word) { return word.replace(/^synth.*/, "synth").replace(/(.{4})(ies|ei|eus|ae)$/, "$1").replace(/(...)s$/, "$1"); }; // lungs finds lung, nuclei finds nucleus, synthetic finds synthesis
-var plain = function (text) { return text.toLowerCase().replace(/[^a-z0-9.]+/g, " ").replace(/\bmri\b/g, "mr").replace(/\btooth\b/g, "teeth").replace(/\bfoot\b/g, "feet").trim(); };
+var plain = function (text) { return text.toLowerCase().replace(/[^a-z0-9.]+/g, " ").replace(/\bmri\b/g, "mr").replace(/\btooth\b/g, "teeth").replace(/\bfoot\b/g, "feet").replace(/\bcardi(ac|ology)\b/g, "heart").replace(/\boars?\b/g, "organs at risk").trim(); };
 var address = function (app, task) { return "apps.html?app=" + encodeURIComponent(app.ref).replace(/%2F/g, "/").replace(/%3A/g, ":") + (app.preset ? "&preset=" + encodeURIComponent(app.preset) : "") + "#" + task; };
 var FAVORITES = "konfai-favorites", favorites = function () { try { return JSON.parse(localStorage.getItem(FAVORITES)) || []; } catch (error) { return []; } }; // the apps the reader starred, by name, in this browser alone
 var starred = function (card) { var kept = favorites(); return card.some(function (app) { return kept.includes(app.ref); }); };
@@ -521,7 +521,7 @@ var star = function (card) { // a button that keeps a method among the favorites
 };
 var called = function (app) { return app.title + (plain(app.pick) === plain(app.title) ? "" : " · " + app.pick); }; // its method, then the model
 var about = function (app) { return app.line + (app.reads.length ? " Reads " + app.reads.join(", ").replace(/, (\w+)$/, " or $1") + "." : ""); };
-var GATHERED = /^fideus-labs\/fidopt-/; // FidOpt's repositories gather the methods it compares: there an app is named by its app.json. Elsewhere a repository is one method, and its apps are that method's models
+var gathers = function (model) { return (model.cardData || {}).license_name === "per-app"; }; // a repository of many authors' methods, whose card leaves the license to each app: there an app is named by its app.json. Elsewhere a repository is one method, and its apps are that method's models
 var asks = function (said) { return said.protocols.map(function (one) { return one !== "click" ? one : said.corrections === false ? "positive" : "positive negative"; }).join(" "); }; // the marks a prompted app reads
 var structures = function (app) { return Object.keys(app.said.terminology || {}).length; };
 var weight = function (app) { // what the page downloads to run it: its graph and its models, in bytes
@@ -529,6 +529,8 @@ var weight = function (app) { // what the page downloads to run it: its graph an
     return files.reduce(function (sum, f) { return sum + (/\/model\.onnx(\.data)?$|\.safetensors$/.test(f.path) ? f.size : 0); }, 0);
   }).catch(function () { app.weight = null; return 0; });
 };
+var spoken = function (part) { return part.replace("LicenseRef-", "").replace(/-(?=[a-z])/g, " "); }; // a license's identifier, as words
+var licenses = function () { return licenses.asked = licenses.asked || fetch(HUB + "datasets/fideus-labs/fidopt/resolve/main/licenses.json", quiet).then(answer).then(function (list) { return list.licenses; }); }; // every license an app names, with the use it leaves
 var appsOf = function (model) { // the apps of a repository, each from its app.json, asked once
   var card = model.cardData || {}, title = String(card.title || model.id.split("/")[1]);
   return model.said = model.said || Promise.all(model.apps.map(function (name) {
@@ -536,12 +538,12 @@ var appsOf = function (model) { // the apps of a repository, each from its app.j
     return fetch(at + "app.json", quiet).then(answer).then(function (said) {
       if (!said.display_name || said.legacy === true) throw 0; // konfai-apps would not load the first, nor list the second
       var first = function (slots) { return String((Object.values(slots || {})[0] || {}).display_name || ""); }, pair = said.task === "registration", slots = Object.values(said.inputs || {}).map(function (slot) { return slot.display_name; }).join(" "), reads = scans(slots); if (!reads.length) reads = scans((model.tags || []).join(" "));
-      var presets = pair ? Object.keys(said.presets || {}).filter(function (p) { return /^[\w.-]+$/.test(p); }) : [], gathered = GATHERED.test(model.id), method = gathered ? said.display_name.replace(/^\w+: | \(.*|, .*/g, "") : title, pick = name.replace(RegExp("^" + method.replace(/[^a-z0-9]+/gi, "[^a-z0-9]+") + "[^a-z0-9]+", "i"), "") || name;
-      var app = { ref: model.id + ":" + name, name: name, title: method, pick: pick.replace(/[_-]/g, " "), blurb: !gathered && String(card.short_description || "").slice(0, 130), said: said, licensed: model.files.includes(name + "/LICENSE"), license: ((model.tags || []).find(function (t) { return t.startsWith("license:"); }) || "").slice(8), trains: model.files.includes(name + "/Config.yml"), tunes: model.files.includes(name + "/model.train.onnx"), browser: OURS.test(model.id) && (!!said.edge || model.files.includes(name + "/manifest.json")), task: /^(segmentation|synthesis|registration)$/.test(said.task) ? said.task : "app", line: sentence(said.short_description), reads: pair ? [] : reads,
+      var presets = pair ? Object.keys(said.presets || {}).filter(function (p) { return /^[\w.-]+$/.test(p); }) : [], gathered = gathers(model), method = gathered ? said.display_name.replace(/^\w+: | \(.*|, .*/g, "") : title, pick = name.replace(RegExp("^" + method.replace(/[^a-z0-9]+/gi, "[^a-z0-9]+") + "[^a-z0-9]+", "i"), "") || name;
+      var app = { ref: model.id + ":" + name, gathered: gathered, name: name, title: method, pick: pick.replace(/[_-]/g, " "), blurb: !gathered && String(card.short_description || "").slice(0, 130), said: said, licensed: model.files.includes(name + "/LICENSE"), license: ((model.tags || []).find(function (t) { return t.startsWith("license:"); }) || "").slice(8), trains: model.files.includes(name + "/Config.yml"), tunes: model.files.includes(name + "/model.train.onnx"), browser: OURS.test(model.id) && (!!said.edge || model.files.includes(name + "/manifest.json")), task: /^(segmentation|synthesis|registration)$/.test(said.task) ? said.task : "app", line: sentence(said.short_description), reads: pair ? [] : reads,
         presets: presets,
         preview: own("preview"), input: own("preview_input"), offers: ["evaluation"].concat(pair && presets.length < 2 ? [] : "uncertainty").filter(function (part) { return pair && part === "evaluation" && String(said.dimensions) !== "2" || model.files.some(function (f) { return f.toLowerCase().startsWith((name + "/" + part).toLowerCase()) && /\.yml$/.test(f); }); }), names: pair ? ["After", "Before"] : [first(said.outputs), first(said.inputs)] };
-      app.about = " " + plain([app.ref, app.title, app.task, pair ? "align two scans" : "", said.protocols ? "click box prompt interactive" : "", /nucle|\bcell|H&E|fluoresc/i.test(app.line) ? "microscopy histology cells" : "", app.line, app.blurb, slots, reads.join(" ")].join(" "));
-      app.words = app.about + " " + plain([].concat(Object.keys(said.presets || {}), Object.values(said.terminology || {}).map(function (t) { return t.name; })).join(" "));
+      app.about = " " + plain([app.ref, app.title, app.task, pair ? "align two scans" : "", said.protocols ? "click box prompt interactive" : "", /nucle|\bcell|H&E|fluoresc/i.test(app.line) ? "microscopy histology cells" : "", app.task === "segmentation" && /\b(CT|MR)\b/.test(reads) ? "radiotherapy contouring organs at risk" : "", app.line, app.blurb, slots, reads.join(" ")].join(" "));
+      app.words = app.about + " " + plain([].concat(Object.keys(said.presets || {}), Object.values(said.terminology || {}).map(function (t) { return t.name; })).join(" ").replace(/vertebra/, "spine $&"));
       return app;
     }).catch(function () {}); // an app.json that does not load leaves its app out
   })).then(function (apps) { return apps.filter(Boolean).sort(function (a, b) { return !!b.preview - !!a.preview || structures(b) - structures(a) || (a.name < b.name ? -1 : 1); }); }); // the app with a picture that finds the most structures speaks for its repository
@@ -557,7 +559,7 @@ var hub = function () { return listed = listed || fetch(HUB + "api/models?filter
     model.apps = model.files.filter(function (f) { return /^[\w.-]+\/app\.json$/.test(f); }).map(function (f) { return f.split("/")[0]; }); // an app is a folder that holds an app.json
     return model.apps.length;
   });
-}).then(function (models) { return models.sort(function (a, b) { return GATHERED.test(a.id) - GATHERED.test(b.id); }); }); };
+}).then(function (models) { return models.sort(function (a, b) { return gathers(a) - gathers(b); }); }); };
 var cards = function (whose) { // the methods, each with its apps: one method may have some in several repositories of ours
   return hub().then(function (models) { return Promise.all(models.filter(whose).map(appsOf)); }).then(function (lists) {
     var found = new Map(), apps = lists.flat(), here = Object.fromEntries(apps.map(function (app) { return [app.ref, app.browser]; }));
@@ -566,7 +568,7 @@ var cards = function (whose) { // the methods, each with its apps: one method ma
       var key = (OURS.test(app.ref) ? "" : app.ref.split(":")[0]) + " " + app.title, card = found.get(key) || [], twin = card.findIndex(function (other) { return plain(other.pick) === plain(app.pick) && other.ref.split(":")[0] !== app.ref.split(":")[0]; });
       if (twin < 0) found.set(key, card.concat(app)); else if (app.browser && !card[twin].browser) card[twin] = app; // of two copies, the one this page runs
     });
-    var rank = function (card) { return !GATHERED.test(card[0].ref) ? 0 : card[0].browser ? 1 : 2; }; // among the gathered ones, those this page runs come first
+    var rank = function (card) { return !card[0].gathered ? 0 : card[0].browser ? 1 : 2; }; // among the gathered ones, those this page runs come first
     return [...found.values()].sort(function (a, b) { return rank(a) - rank(b); });
   });
 };
@@ -574,11 +576,11 @@ var cards = function (whose) { // the methods, each with its apps: one method ma
 // ---- the gallery: a card per method, a dozen at first; a search or a task leaves those that match ----
 if (shelf) (function () {
   var racks = shelf.querySelectorAll(".apps"), have = shelf.querySelector(".have"), find = document.getElementById("find"), more = shelf.querySelector(".more"), said = shelf.querySelector("[role=status]"), tiles = [], task = "", words = [], whole = false;
-  var fits = function (app) { return (!task || (task === "favorites" ? app.starred : task === "clicks" ? app.said.protocols : task === "microscopy" ? app.about.includes(" microscopy") : app.task === task)) && words.every(function (w) { return app.words.includes(w.length < 4 ? " " + w : w); }); }; // a short word starts one: "CT" is not in "structures"
+  var fits = function (app) { return (!task || (task === "favorites" ? app.starred : task === "clicks" ? app.said.protocols : task === "microscopy" ? app.about.includes(" microscopy") : app.task === task)) && words.every(function (w) { return app.words.includes(w.length < 5 ? " " + w : w); }); }; // a short word starts one: "CT" is not in "structures"
   var tells = function (tile) { // its name first, then what it is about
     var typed = plain(find.value).trim();
     return typed && tile.card.some(function (app) { return plain(app.title).startsWith(typed) || plain(app.name.replace(/[_-]/g, " ")).startsWith(typed); }) ? 2
-      : +tile.card.some(function (app) { return words.every(function (w) { return app.about.includes(w.length < 4 ? " " + w : w); }); });
+      : +tile.card.some(function (app) { return words.every(function (w) { return app.about.includes(w.length < 5 ? " " + w : w); }); });
   };
   var tile = function (card) {
     var box = el("article", "app k-card " + HUES[card[0].task]), name = el("a", "", card[0].title), h = el("h3");
@@ -590,7 +592,7 @@ if (shelf) (function () {
     tiles.forEach(function (tile) { var on = starred(tile.card); tile.card.forEach(function (app) { app.starred = on; }); });
     liked.hidden = task !== "favorites" && !tiles.some(function (tile) { return tile.card[0].starred; });
     var few = !whole && !task && !words.length, left = tiles.filter(function (tile) {
-      var fit = tile.card.filter(fits), first = fit.filter(function (app) { return words.every(function (w) { return plain(app.pick).includes(w); }); })[0] || fit[0]; // the model the search names, or the first that answers it
+      var fit = tile.card.filter(fits), named = words.filter(function (w) { return !plain(tile.card[0].title).includes(w); }), first = named.length && fit.filter(function (app) { return named.every(function (w) { return plain(app.pick).includes(w); }); })[0] || fit[0]; // the model the search names, or the first that answers it
       tile.classList.toggle("off", !first); if (first) tile.querySelector("a").href = address(first, "inference");
       return first;
     }).length;
@@ -685,7 +687,7 @@ var desk = document.getElementById("app");
 if (desk) (function () {
   var q = function (s) { return desk.querySelector(s); }, cmd = q(".cmd"), tools = q(".tools"), bare = tools.cloneNode(true), page, tuner, score, jobs = null, workflow = q("konfai-workflow"), trained = q(".trained"), keep = q(".keep"), which = q(".which"), uses = q(".uses");
   var CHAIN = { inference: "inference", evaluation: "inference evaluation", uncertainty: "inference uncertainty" }, OWN = { task: "app", title: "Your own network", line: "A configuration, a network in YAML, a folder of scans: it learns in this tab." };
-  var NEEDS = q(".needs").textContent, ref = "", preset = null, app = null, card = [], task = "", way = "terminal", from = "weights", loaded = null, blocked = false, alone = false, given = null, after = 0, title = document.title;
+  var NEEDS = [...q(".needs").childNodes], ref = "", preset = null, app = null, card = [], task = "", way = "terminal", from = "weights", loaded = null, blocked = false, alone = false, given = null, after = 0, title = document.title;
   var does = function (app, task) { return task === "inference" || (task === "training" ? app.trains && app.task !== "registration" : app.offers.includes(task)); };
   var kept = function (part) { return part.running || jobs && jobs.has(part); };
   var take = function (next) { // an app's own elements: another app opens beside the one that runs, or whose result waits
@@ -704,7 +706,7 @@ if (desk) (function () {
     runs = ready && !blocked && "Suspending" in WebAssembly; // JSPI, by which the engine waits on the graphics card
     if (task === "training" && way === "slicer" || way === "page" && !(app.browser && task in CHAIN)) way = "terminal";
     scratch = task === "training" && from === "scratch" && way === "terminal"; lines = own ? null : pair && !flat(app) ? COMMANDS.pair(app) : COMMANDS.app(app);
-    desk.dataset.task = own ? "own" : task; if (desk.dataset.runs !== String(runs)) { desk.dataset.runs = runs; cmd.open = !runs; } cmd.dataset.way = way; desk.dataset.alone = alone && task === "evaluation";  q(".needs").hidden = runs || !ready && task !== "training"; if (!blocked) q(".needs").textContent = ready ? NEEDS : "It trains on your computer, from a terminal. The dataset is a folder per case, with a file for each name under groups_src in the app's Config.yml, such as Dataset/CASE_001/" + (Object.keys(app.said.inputs || {})[0] || "CT") + ".mha."; q(".what").hidden = pair; // a registration is scored with the transform it just gave
+    desk.dataset.task = own ? "own" : task; if (desk.dataset.runs !== String(runs)) { desk.dataset.runs = runs; cmd.open = !runs; } cmd.dataset.way = way; desk.dataset.alone = alone && task === "evaluation";  q(".needs").hidden = runs || !ready && task !== "training"; if (!blocked) q(".needs").replaceChildren(...ready ? NEEDS : [el("b", "", "It trains on your computer, from a terminal"), " The dataset is a folder per case, with a file for each name under groups_src in the app's Config.yml, such as Dataset/CASE_001/" + (Object.keys(app.said.inputs || {})[0] || "CT") + ".mha."]); q(".what").hidden = pair; // a registration is scored with the transform it just gave
     if (desk.open) document.title = app.title + (own ? "" : " · " + task) + " · KonfAI Apps";
     uses.querySelectorAll("a").forEach(function (a) { a.hidden = own || !does(app, a.dataset.task); if (a.dataset.task === task) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current"); });
     cmd.querySelectorAll("[data-way]").forEach(function (b) { b.hidden = b.dataset.way === "slicer" ? task === "training" : b.dataset.way === "page" ? !(app.browser && task in CHAIN) : b.dataset.way === "python" && own; b.setAttribute("aria-pressed", b.dataset.way === way); });
@@ -724,14 +726,22 @@ if (desk) (function () {
   };
   var terms = function () { // the app's own license when its folder holds one, else its repository's
     var by = q(".by"), code = String(app.said.source || ""); by.textContent = app.said.paper ? "By " + app.said.paper + " · " : ""; if (/^https:/.test(code)) { var link = el("a", "", "Their code ↗"); link.href = code; by.append(link, " · "); }
-    if (GATHERED.test(app.ref)) { var scores = el("a", "", "Its results on FidOpt ↗"); scores.href = "https://fidopt.io/#/method/" + app.ref.replace(/[/:]/g, "--"); by.append(scores, " · "); }
+    if (app.gathered) { var scores = el("a", "", "Its results on FidOpt ↗"); scores.href = "https://fidopt.io/#/method/" + app.ref.replace(/[/:]/g, "--"); by.append(scores, " · "); }
     var a = q(".terms > a"); a.href = HUB + app.ref.replace(":", app.licensed ? "/blob/main/" : "/tree/main/") + (app.licensed ? "/LICENSE" : ""); var own = String(app.said.license || (app.license === "other" ? "" : app.license));
-    a.textContent = own ? "License: " + own.split(" AND ").map(function (part) { return part === "LicenseRef-no-license" ? "a part without a stated license" : part.replace("LicenseRef-", "").replace(/-(?=[a-z])/g, " "); }).join(" + ") : "Its license";
-    q(".fed").textContent = /-NC|noncommercial/i.test(app.said.training_license) ? " · Trained on data for non-commercial use" : "";
+    a.textContent = own ? "License: " + own.split(" AND ").map(function (part) { return part === "LicenseRef-no-license" ? "a part without a stated license" : spoken(part); }).join(" + ") : "Its license"; q(".note").textContent = app.said.license_note ? ". " + String(app.said.license_note).replace(/\.$/, "") : "";
+    var fed = q(".fed"), now = app, data = String(app.said.training_license || "NONE").split(" AND ").filter(function (part) { return !/^(NONE|NOASSERTION)$/.test(part); }); fed.hidden = true;
+    licenses().catch(function () { licenses.asked = null; }).then(function (known) { // the parts of its training data's license that do not leave any use, as FidOpt marks them; each by its name when the list cannot be read
+      var closed = data.filter(function (part) { return !known || (known[part] || {}).use !== "open"; }), says = fed.firstElementChild; if (now !== app) return;
+      fed.hidden = !closed.length; says.textContent = known ? "Trained on restricted data" : "Trained on data under " + closed.map(spoken).join(" + "); says.title = closed.map(function (part) { return ((known || {})[part] || {}).name || part; }).join(", ");
+    });
+  };
+  var finds = function () { // the structures it writes, before any run
+    var names = Object.values(app.said && app.said.terminology || {}).map(function (t) { return String(t.name).replace(/_/g, " "); }), box = q(".finds");
+    box.hidden = names.length < 2; box.open = false; box.firstElementChild.textContent = "The " + names.length + " structures it finds"; box.lastElementChild.textContent = names.sort().join(", ");
   };
   cmd.firstElementChild.addEventListener("click", function () { setTimeout(function () { if (cmd.open) cmd.scrollIntoView({ block: "nearest" }); }); });
   var here = function () { // KonfAI Edge's elements, loaded once: the app keeps its image and what it made from a task to the next
-    loaded = loaded || import(EDGE).then(watch).catch(function (error) { blocked = true; q(".needs").textContent = "KonfAI Edge could not be loaded in this page. Elsewhere:"; show(); throw error; });
+    loaded = loaded || import(EDGE).then(watch).catch(function (error) { blocked = true; q(".needs").replaceChildren(el("b", "", "KonfAI Edge could not be loaded in this page"), " Load the page again, or use one of the ways below."); show(); throw error; });
     loaded.then(function () { desk.querySelectorAll("konfai-app:not([data-formats])").forEach(saveAs); }).catch(function () {});
     var now = app; if (now === OWN) { given = given || loaded.then(example).catch(function () {}); return; }
     loaded.then(function () {
@@ -757,7 +767,7 @@ if (desk) (function () {
     app = next; fav.hidden = app === OWN; if (app !== OWN) fav.say(); from = "weights"; if (app !== OWN) take(app.ref); alone = Boolean(kept(score) && !kept(page)); desk.className = HUES[app.task]; q("h2").textContent = app.title; q(".says").textContent = app.said && app.said.short_description || app.line; longer(app.said); q(".wait").hidden = true; q(".desk").hidden = false;
     which.hidden = card.length < 2; which.replaceChildren(...card.map(function (one) { return new Option(one.pick, one.ref, false, one === app); }));
     if (app !== OWN) { q(".face").replaceChildren(draw(app.preview ? app : card.filter(function (one) { return one.preview; })[0] || app)); q(".hub").href = HUB + app.ref.replace(":", "/tree/main/"); }
-    q(".hub").hidden = q(".terms").hidden = app === OWN; if (app !== OWN) terms(); show();
+    q(".hub").hidden = q(".terms").hidden = app === OWN; if (app !== OWN) terms(); finds(); show();
   };
   var find = function (asked) { // its repository first, then the same method's models in another one
     var home = asked.split(":")[0], read = function (whose) { return cards(whose).then(function (all) {
