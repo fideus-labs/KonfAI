@@ -51,8 +51,9 @@ with `;`, here a CT and a mask); `criterions_loader` lists the metrics
 ({doc}`../reference/components/losses-metrics`).
 
 **Same grid.** A prediction and a reference compared voxel by voxel must have the same shape: otherwise the
-case is refused with both shapes. `Dice` and `FocalLoss` resample the reference themselves, and metrics that
-do not compare voxels (`Mean`, `KLDivergence`, `TRE` on landmarks) are not checked.
+case is refused with both shapes. `Dice` and `FocalLoss` resample the reference themselves, when both images
+have the same size in millimeters; metrics that do not compare voxels (`Mean`, `KLDivergence`, `TRE` on
+landmarks) are not checked.
 
 When the shapes match but the origin, spacing or direction differ, each voxel is compared with one at another
 place. The case is still scored, and a warning names the differences. Put both on one grid first, with a

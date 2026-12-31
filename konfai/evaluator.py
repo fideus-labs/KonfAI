@@ -443,6 +443,7 @@ class Evaluator(DistributedObject):
         result: dict[str, float] = {}
         moved = self._groups_on(batch_sample)
         self._refuse_other_grids(batch_sample, moved)
+        self._refuse_other_extents(batch_sample, moved)
         self._warn_other_geometries(batch_sample, moved)
         for output_group in self.metrics:
             output_tensor = moved[output_group]
@@ -523,6 +524,30 @@ class Evaluator(DistributedObject):
                 f"Put both on one grid first: a Resample with a 'reference' in the chain of '{output_group}',"
                 " or the prediction written on the reference grid.",
             )
+
+    def _refuse_other_extents(self, batch_sample: BatchSample, tensors: dict[str, torch.Tensor]) -> None:
+        """Refuse a case whose target a metric resamples onto the output's grid (``resamples_target``) while the two
+        images are not of one size in millimeters, to a pixel of the coarser: the resampling would stretch one patient,
+        or one crop, onto another. A case without a geometry, or read by patches, is not checked."""
+        for output_group, targets in self.metrics.items():
+            for target_group, criterions in targets.items():
+                group = target_group.split(";")[0]
+                if group not in tensors or not any(getattr(metric, "resamples_target", False) for metric in criterions):
+                    continue
+                headers = [self._geometry(batch_sample, name) for name in (output_group, group)]
+                shapes = [tuple(tensors[name].shape[:1:-1]) for name in (output_group, group)]
+                spacings = [np.abs(header["Spacing"]) for header in headers if header is not None]
+                if shapes[0] == shapes[1] or [len(spacing) for spacing in spacings] != [len(shape) for shape in shapes]:
+                    continue
+                sizes = [np.multiply(shape, spacing) for shape, spacing in zip(shapes, spacings, strict=True)]
+                if np.all(np.abs(sizes[0] - sizes[1]) <= np.maximum(*spacings) * (1 + 1e-6)):
+                    continue
+                raise EvaluatorError(
+                    f"Case '{batch_sample[output_group].name[0]}': output '{output_group}' covers"
+                    f" {np.round(sizes[0], 1).tolist()} and target '{group}' {np.round(sizes[1], 1).tolist()}"
+                    " (x, y, z, in the unit of their spacing): they are not two images of one place.",
+                    f"Give the reference of this case, or put it on the grid of '{output_group}' with a Resample.",
+                )
 
     def _geometry(self, batch_sample: BatchSample, group: str) -> dict[str, np.ndarray] | None:
         """The Origin, Spacing and Direction ``group``'s case lands on, or None when it has none."""
