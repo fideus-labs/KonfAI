@@ -505,14 +505,12 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     # A batch over what the device holds halves before any patch shrinks: the patches stay whole.
                     batch_cap = self.dataset.batch_size = predictor.batch // 2
                     change = f"batch {batch_cap}, restarting."
-                elif self.dataset.patch is None and device is not None and self.size == 1:
-                    raise vram.whole_image_out_of_memory(out_of_memory, device) from out_of_memory
-                elif self._vram_patch_template is None:
-                    raise  # no free axis declared: not auto-patched
-                elif self.dataset.patch.mode == "whole":
+                elif self._reads_whole_cases():
                     if device is None or self.size > 1:
                         raise
                     raise vram.whole_image_out_of_memory(out_of_memory, device) from out_of_memory
+                elif self._vram_patch_template is None:
+                    raise  # no free axis declared: not auto-patched
                 elif self.dataset.patch.mode == "resample":
                     refusal: torch.cuda.OutOfMemoryError = out_of_memory
                     if device is not None and self.size == 1:
@@ -587,6 +585,13 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         re-plan rebuilds the mapping from scratch) nor those this rank has ``written``."""
         self.dataset.leave_out(self._done_cases, ())
         return self.dataset.get_data(world_size, written)[0][global_rank][0]
+
+    def _reads_whole_cases(self) -> bool:
+        """Whether each case reaches the network whole, with nothing left that a restart may cut or coarsen."""
+        patch = self.dataset.patch
+        if patch is None or patch.patch_size is None:
+            return True
+        return patch.mode == "whole" and self._vram_patch_template is not None
 
     def _presize_patch(self, gpu: int | None) -> bool:
         """Size the free patch axes before the first step: to the patch's pixel budget on ``gpu`` (None: the CPU)

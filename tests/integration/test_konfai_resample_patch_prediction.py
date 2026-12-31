@@ -46,6 +46,7 @@ from konfai.utils.errors import KonfAIError
 from harness import train_once
 
 SHAPES = []
+WINDOWS = []
 
 
 def record_shapes(out_of_memory: int) -> None:
@@ -55,6 +56,7 @@ def record_shapes(out_of_memory: int) -> None:
     def run(self):
         managers = next(iter(self.dataset.data.values()))
         SHAPES.append([list(manager.shapes[0]) for manager in managers])
+        WINDOWS.append([len(manager.patch.get_patch_slices(0)) for manager in managers])
         if len(SHAPES) <= out_of_memory:
             raise torch.cuda.OutOfMemoryError("forced OOM")
         return original_run(self)
@@ -96,7 +98,7 @@ def main() -> None:
         try:
             run(config, f"Predictions_{name}", checkpoint)
         except (KonfAIError, torch.cuda.OutOfMemoryError) as error:  # KonfAI's own under Linux's host memory limit
-            ended[name] = (SHAPES[:], str(error))
+            ended[name] = (SHAPES[:], str(error), WINDOWS[-1])
         SHAPES.clear()
     (root / "shapes.txt").write_text(repr({"budget": budget, "oom": out_of_memory, **ended}))
 
@@ -158,11 +160,12 @@ def test_the_case_runs_coarse_and_whole_and_comes_back_on_its_own_grid(resample_
 def test_a_chain_that_brings_every_case_to_one_size_ends_on_the_memory_error(resample_experiment) -> None:
     """Coarsening the case leaves what the network reads as large: another run would ask for as much, for ever."""
     shapes = eval((resample_experiment["dir"] / "shapes.txt").read_text())
-    attempts, refused = shapes["one_size"]
+    attempts, refused, _ = shapes["one_size"]
     assert len(attempts) == 1 and "forced OOM" in refused
 
 
-def test_a_whole_case_is_never_coarsened_and_ends_on_the_memory_error(resample_experiment) -> None:
+def test_a_whole_case_is_never_coarsened_nor_cut_and_ends_on_the_memory_error(resample_experiment) -> None:
     """``mode: whole``: the case stays on its own grid over the budget (200 voxels), and once memory runs out."""
-    attempts, refused = eval((resample_experiment["dir"] / "shapes.txt").read_text())["whole"]
+    attempts, refused, windows = eval((resample_experiment["dir"] / "shapes.txt").read_text())["whole"]
     assert attempts == [[[3, 16, 16]] * len(attempts[0])] and "forced OOM" in refused
+    assert windows == [3] * len(attempts[0])  # one a slice, each of the whole slice

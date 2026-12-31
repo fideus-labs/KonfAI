@@ -164,6 +164,24 @@ def test_no_downsample_reads_the_mode_the_run_would_use(
     assert overrides == [*(given or []), *(["Predictor.Dataset.Patch.mode=whole"] if held else [])]
 
 
+@pytest.mark.parametrize(("uncertainty", "held"), [(False, False), (True, True)])
+def test_no_downsample_reads_the_config_an_uncertainty_run_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uncertainty: bool, held: bool
+) -> None:
+    monkeypatch.setattr(app_repository_module.constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
+    root = tmp_path / "repo" / "Engine"
+    root.mkdir(parents=True)
+    manifest = {"display_name": "E", "description": "d", "short_description": "d", "tta": 0, "mc_dropout": 0}
+    (root / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for name, mode in (("Prediction.yml", "tile"), ("Prediction_uncertainty.yml", "resample")):
+        patch = f"  Dataset:\n    Patch:\n      patch_size: [0, 0, 0]\n      mode: {mode}\n"
+        (root / name).write_text(_CONFIG.replace("Predictor:\n", "Predictor:\n" + patch, 1), encoding="utf-8")
+    overrides = cli._with_run_options(
+        str(root), None, "Prediction.yml", None, None, None, no_downsample=True, uncertainty=uncertainty
+    )
+    assert overrides == (["Predictor.Dataset.Patch.mode=whole"] if held else [])
+
+
 def test_a_config_named_by_its_path_in_the_app_takes_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """--prediction-file configs/Alternate.yml is the file a run reads: its outputs take --output-format."""
     monkeypatch.setattr(app_repository_module.constants, "HF_HUB_CACHE", str(tmp_path / "hub"))

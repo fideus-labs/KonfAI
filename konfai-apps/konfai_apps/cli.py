@@ -357,13 +357,16 @@ def _with_run_options(
     seed: int | None,
     force_update: bool = False,
     no_downsample: bool | None = False,
+    uncertainty: bool = False,
 ) -> list[str] | None:
     """The run's ``--set``, then those its ``--output-format``, ``--seed`` and ``--no-downsample`` stand for: last, so
     they win. They are read off the app's config ``config_name`` as it ships (a server's app, from the server;
-    refreshed first with ``force_update``, as the run will be)."""
+    refreshed first with ``force_update``, as the run will be), or the one it ships for ``uncertainty``."""
     if not output_format and seed is None and not no_downsample:
         return overrides
     info, config = _shipped_config(app, remote, config_name, force_update)
+    if uncertainty and config_name == "Prediction.yml":  # the config install_inference then takes
+        config = _shipped_config(app, remote, "Prediction_uncertainty.yml")[1] or config
     if config is None:
         raise AppRepositoryError(
             f"App '{split_preset(app)[0]}' has no {config_name}: --output-format, --seed and --no-downsample"
@@ -746,6 +749,7 @@ def build_app_cli(
                 args.seed,
                 args.force_update,
                 args.no_downsample,
+                getattr(args, "uncertainty", False),
             )
         konfai_app = app_module.KonfAIApp(resolve_app(args), args.download, args.force_update)
 
@@ -1305,8 +1309,8 @@ def main_apps() -> None:
             Path(kwargs.pop("output")),
             _combine_of(references, remote, config_name, overrides, force_update),
             kwargs.pop("uncertainty"),
-            lambda reference: _with_run_options(
-                reference, remote, config_name, overrides, output_format, seed, force_update, no_downsample
+            lambda reference: _with_run_options(  # a member always keeps its stack
+                reference, remote, config_name, overrides, output_format, seed, force_update, no_downsample, True
             ),
             inputs_taken(declared, len(kwargs["inputs"])),
             **kwargs,
@@ -1330,6 +1334,7 @@ def main_apps() -> None:
             seed,
             force_update,
             no_downsample,
+            kwargs.get("uncertainty", False),
         )
     konfai_app = make_app(kwargs.pop("app"))
 
