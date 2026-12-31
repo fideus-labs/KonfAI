@@ -49,6 +49,7 @@ from .app_repository import (
     _cached_apps,
     _override_keys,
     _override_value,
+    _root,
     did_you_mean,
     get_app_repository_info,
     hf_listing,
@@ -218,13 +219,21 @@ def _add_patch_overrides(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Override the inference patch size, e.g. '192' (cube) or '192 192 192'. Default: the app's config.",
     )
-    parser.add_argument(
+    fit = parser.add_mutually_exclusive_group()
+    fit.add_argument(
         "--max-voxels",
         dest="max_voxels",
         type=int,
         default=None,
         help="Override the pixels a pass holds before KonfAI resamples or tiles it (the config's Patch.max_voxels). "
         "Default: sized from the device and the cost the app declares.",
+    )
+    fit.add_argument(
+        "--no-downsample",
+        dest="no_downsample",
+        action="store_true",
+        help="Never run an image on a coarser grid to make it fit: stop where the memory runs out. "
+        "Default: the app decides.",
     )
     parser.add_argument(
         "--batch-size",
@@ -291,7 +300,7 @@ def list_apps(repo: str, task: str | None = None) -> list[tuple[str, dict]]:
 
 #: infer's options of a run, as its parsers name them
 _RUN_OPTIONS = "tta ensemble ensemble_models mc uncertainty config_overrides prediction_file patch_size max_voxels"
-_RUN_OPTIONS += " batch_size force_update tmp_dir seed output_format"
+_RUN_OPTIONS += " batch_size force_update tmp_dir seed output_format no_downsample"
 
 
 def _gpus(cpu: int | None, gpu: list[int] | None) -> list[int]:
@@ -302,12 +311,13 @@ def _gpus(cpu: int | None, gpu: list[int] | None) -> list[int]:
 def _serve_session(app: str, gpu: list[int], remote: RemoteServer | None, run: Mapping[str, Any]) -> None:
     """``infer --session``: the app kept loaded, taking the events read on the standard input
     (:mod:`konfai_apps.interactive`), its outputs and its journal in ``run["output"]``. Of infer's options ``run``
-    holds, a session takes :meth:`KonfAIApp.session`'s and refuses any other given; ``seed`` and ``output_format``
-    set its config, as infer's."""
+    holds, a session takes :meth:`KonfAIApp.session`'s and refuses any other given; ``seed``, ``output_format`` and
+    ``no_downsample`` set its config, as infer's."""
     from .app import KonfAIApp
     from .interactive import given, serve
 
-    taken = set(inspect.signature(KonfAIApp.session).parameters) | {"seed", "output_format"}
+    sugar = {"seed", "output_format", "no_downsample"}
+    taken = set(inspect.signature(KonfAIApp.session).parameters) | sugar
     flags = [  # each named as it is given
         (key, {"config_overrides": "--set", "uncertainty": "-uncertainty"}.get(key, "--" + key.replace("_", "-")))
         for key in _RUN_OPTIONS.split()
@@ -329,11 +339,11 @@ def _serve_session(app: str, gpu: list[int], remote: RemoteServer | None, run: M
             "Run it here, without --host, or drop them.",
         )
     # what the parser has: an option it lacks keeps the session's default
-    options = {key: run[key] for key in _RUN_OPTIONS.split() if key in run and key in taken - {"seed", "output_format"}}
+    options = {key: run[key] for key in _RUN_OPTIONS.split() if key in run and key in taken - sugar}
     config = options.get("prediction_file") or "Prediction.yml"
     overrides = options.get("config_overrides")
     options["config_overrides"] = _with_run_options(
-        app, None, config, overrides, run.get("output_format"), run.get("seed")
+        app, None, config, overrides, run.get("output_format"), run.get("seed"), no_downsample=run.get("no_downsample")
     )
     serve(app, gpu, remote, output=run["output"], **options)
 
@@ -346,18 +356,28 @@ def _with_run_options(
     output_format: list[str] | None,
     seed: int | None,
     force_update: bool = False,
+    no_downsample: bool | None = False,
+    uncertainty: bool = False,
 ) -> list[str] | None:
-    """The run's ``--set``, then those its ``--output-format`` and ``--seed`` stand for: last, so they win. They are
-    read off the app's config ``config_name`` as it ships (a server's app, from the server; refreshed first with
-    ``force_update``, as the run will be)."""
-    if not output_format and seed is None:
+    """The run's ``--set``, then those its ``--output-format``, ``--seed`` and ``--no-downsample`` stand for: last, so
+    they win. They are read off the app's config ``config_name`` as it ships (a server's app, from the server;
+    refreshed first with ``force_update``, as the run will be), or the one it ships for ``uncertainty``."""
+    if not output_format and seed is None and not no_downsample:
         return overrides
-    _, config = _shipped_config(app, remote, config_name, force_update)
+    info, config = _shipped_config(app, remote, config_name, force_update)
+    if uncertainty and config_name == "Prediction.yml":  # the config install_inference then takes
+        config = _shipped_config(app, remote, "Prediction_uncertainty.yml")[1] or config
     if config is None:
         raise AppRepositoryError(
-            f"App '{split_preset(app)[0]}' has no {config_name}: --output-format and --seed have nothing to set."
+            f"App '{split_preset(app)[0]}' has no {config_name}: --output-format, --seed and --no-downsample"
+            " have nothing to set."
         )
-    return [*(overrides or []), *run_overrides(config, output_format, seed)]
+    if no_downsample:  # the patch mode as the preset and the run's --set leave it
+        preset = info.get_presets().get(split_preset(app)[1])
+        applied = [*(preset.overrides if preset else ()), *(overrides or [])]
+        mode = [_root(config), "Dataset", "Patch", "mode"]
+        config = _as_written(config, applied, mode, getattr(info, "_parameters", {}))
+    return [*(overrides or []), *run_overrides(config, output_format, seed, bool(no_downsample))]
 
 
 def _app_info(app: str, remote: RemoteServer | None, force_update: bool) -> AppRepositoryInfo:
@@ -728,6 +748,8 @@ def build_app_cli(
                 args.output_format,
                 args.seed,
                 args.force_update,
+                args.no_downsample,
+                getattr(args, "uncertainty", False),
             )
         konfai_app = app_module.KonfAIApp(resolve_app(args), args.download, args.force_update)
 
@@ -1255,6 +1277,7 @@ def main_apps() -> None:
         from . import app as app_module
 
     output_format, seed = kwargs.pop("output_format", None), kwargs.pop("seed", None)
+    no_downsample = kwargs.pop("no_downsample", False)
     if kwargs.pop("dense_transforms", False):
         os.environ[app_module.DENSE_TRANSFORMS_ENV] = "1"
     references = kwargs["app"] if isinstance(kwargs["app"], list) else [kwargs["app"]]
@@ -1286,8 +1309,8 @@ def main_apps() -> None:
             Path(kwargs.pop("output")),
             _combine_of(references, remote, config_name, overrides, force_update),
             kwargs.pop("uncertainty"),
-            lambda reference: _with_run_options(
-                reference, remote, config_name, overrides, output_format, seed, force_update
+            lambda reference: _with_run_options(  # a member always keeps its stack
+                reference, remote, config_name, overrides, output_format, seed, force_update, no_downsample, True
             ),
             inputs_taken(declared, len(kwargs["inputs"])),
             **kwargs,
@@ -1297,12 +1320,21 @@ def main_apps() -> None:
     if session:
         gpu = _gpus(kwargs.get("cpu"), kwargs.get("gpu"))
         run = {**kwargs, "force_update": force_update, "seed": seed, "output_format": output_format}
+        run["no_downsample"] = no_downsample
         _serve_session(kwargs["app"], gpu, remote, run)
         return
     if "config_overrides" in kwargs:  # the commands that run the model: infer, pipeline, fine-tune
         config_name = kwargs.get("prediction_file") or kwargs.get("config_file") or "Prediction.yml"
         kwargs["config_overrides"] = _with_run_options(
-            kwargs["app"], remote, config_name, kwargs["config_overrides"], output_format, seed, force_update
+            kwargs["app"],
+            remote,
+            config_name,
+            kwargs["config_overrides"],
+            output_format,
+            seed,
+            force_update,
+            no_downsample,
+            kwargs.get("uncertainty", False),
         )
     konfai_app = make_app(kwargs.pop("app"))
 

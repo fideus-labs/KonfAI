@@ -896,14 +896,20 @@ def check_client_overrides(data: Any, overrides: list[str], manifest: Mapping, t
             )
 
 
-def run_overrides(config: Any, output_formats: list[str] | None = None, seed: int | None = None) -> list[str]:
-    """The ``--set`` overrides that ``--output-format`` and ``--seed`` stand for, read off the config ``data`` they
-    apply to: each output's ``dataset_filename`` with its format replaced, the root's ``manual_seed``. A format KonfAI
-    does not write to disk, or an output the config has not, is refused here, before anything runs."""
+def run_overrides(
+    config: Any, output_formats: list[str] | None = None, seed: int | None = None, no_downsample: bool = False
+) -> list[str]:
+    """The ``--set`` overrides that ``--output-format``, ``--seed`` and ``--no-downsample`` stand for, read off the
+    config ``data`` they apply to: each output's ``dataset_filename`` with its format replaced, the root's
+    ``manual_seed``, the patch ``mode: resample`` made ``whole`` (another mode never coarsens a case, and stays). A
+    format KonfAI does not write to disk, or an output the config has not, is refused here, before anything runs."""
     formats = [file_format for file_format in SUPPORTED_FORMATS if file_format != "memory"]
     root_key = _root(config)
     root = (config or {}).get(root_key) or {}
     overrides = [f"{root_key}.manual_seed={seed}"] if seed is not None else []
+    patch = (root.get("Dataset") or {}).get("Patch")
+    if no_downsample and isinstance(patch, dict) and patch.get("mode") == "resample":
+        overrides.append(f"{root_key}.Dataset.Patch.mode=whole")
     outputs: dict[str, tuple[str, str]] = {}  # output -> (its dataset class key, its dataset_filename)
     for name, output in (root.get("outputs_dataset") or {}).items():
         for key, dataset in (output or {}).items():

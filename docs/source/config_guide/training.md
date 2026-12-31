@@ -105,7 +105,7 @@ instead of the whole image. A group without `transforms` reaches the network as 
 | `pad_value` | `null` | What fills a patch past the image. `null`: the image's minimum. `edge`: its edge pixel. |
 | `min_size` | `null` | For a `0` axis, the size under which it is padded. `patch_size: [1, 0, 0]` with `min_size: [1, 288, 288]` reads each slice whole, a small one padded to 288. |
 | `placement` | `pad` | Where the patches sit. `pad`: at a regular step, the last one padded past the image. `end`: the last one moved back inside the image. `spread`: as few patches as cover the axis, evenly spaced. |
-| `mode` | `tile` | In a prediction, what to do with an image over `max_voxels`: `tile` cuts it, `resample` runs it whole on a coarser grid ({doc}`prediction`). |
+| `mode` | `tile` | In a prediction, what to do with an image over `max_voxels`: `tile` cuts it, `resample` runs it whole on a coarser grid, `whole` runs it as it is ({doc}`prediction`). |
 | `max_voxels` | `null` | The pixels a pass may hold. `null`: worked out from the free memory and the two keys below. |
 | `vram_bytes_per_voxel`, `ram_bytes_per_voxel` | `null` | What a pixel costs on the GPU and in memory, when you measured it. |
 

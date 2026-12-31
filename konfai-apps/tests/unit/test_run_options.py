@@ -69,6 +69,21 @@ def test_the_seed() -> None:
     assert run_overrides(_config()) == []
 
 
+@pytest.mark.parametrize(
+    ("patch", "overrides"),
+    [
+        ({"patch_size": [0, 0, 0], "mode": "resample"}, ["Predictor.Dataset.Patch.mode=whole"]),
+        ({"patch_size": [0, 0, 0]}, []),  # cut into patches, at the image's own resolution
+        ({"patch_size": [96, 96, 96], "mode": "tile"}, []),
+        (None, []),
+    ],
+)
+def test_no_downsample_holds_whole_what_the_app_would_coarsen(patch: dict | None, overrides: list[str]) -> None:
+    config = {"Predictor": {"Dataset": {"Patch": patch}}}
+    assert run_overrides(config, no_downsample=True) == overrides
+    assert run_overrides(config) == []
+
+
 @pytest.mark.parametrize("root", ["Predictor", "Trainer"])
 def test_the_seed_applies_to_a_config_that_leaves_manual_seed_to_its_default(root: str) -> None:
     config = {root: {"Model": {"classpath": "Model:Net", "Net": {}}}}
@@ -120,6 +135,51 @@ def test_they_come_after_the_run_s_own_set(tmp_path: Path, monkeypatch: pytest.M
         "Predictor.outputs_dataset.Seg.OutputDataset.dataset_filename=./Dataset:a:mha",
     ]
     assert cli._with_run_options(str(root), None, "Prediction.yml", None, None, None) is None
+
+
+@pytest.mark.parametrize(
+    ("shipped", "app", "given", "held"),
+    [
+        ("tile", "Engine", ["Predictor.Dataset.Patch.mode=resample"], True),
+        ("tile", "Engine#coarse", None, True),  # the preset's
+        ("tile", "Engine#coarse", ["Predictor.Dataset.Patch.mode=tile"], False),  # the run's own wins
+        ("resample", "Engine", ["Predictor.Dataset.Patch.mode=tile"], False),
+        ("resample", "Engine", ["iterations=3"], True),
+    ],
+)
+def test_no_downsample_reads_the_mode_the_run_would_use(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shipped: str, app: str, given: list[str] | None, held: bool
+) -> None:
+    monkeypatch.setattr(app_repository_module.constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
+    root = tmp_path / "repo" / "Engine"
+    root.mkdir(parents=True)
+    manifest = {"display_name": "E", "description": "d", "short_description": "d", "tta": 0, "mc_dropout": 0}
+    manifest["presets"] = {"coarse": {"set": ["Predictor.Dataset.Patch.mode=resample"]}}
+    (root / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    patch = f"  Dataset:\n    Patch:\n      patch_size: [0, 0, 0]\n      mode: {shipped}\n"
+    (root / "Prediction.yml").write_text(_CONFIG.replace("Predictor:\n", "Predictor:\n" + patch, 1), encoding="utf-8")
+    overrides = cli._with_run_options(
+        str(root.with_name(app)), None, "Prediction.yml", given, None, None, no_downsample=True
+    )
+    assert overrides == [*(given or []), *(["Predictor.Dataset.Patch.mode=whole"] if held else [])]
+
+
+@pytest.mark.parametrize(("uncertainty", "held"), [(False, False), (True, True)])
+def test_no_downsample_reads_the_config_an_uncertainty_run_installs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, uncertainty: bool, held: bool
+) -> None:
+    monkeypatch.setattr(app_repository_module.constants, "HF_HUB_CACHE", str(tmp_path / "hub"))
+    root = tmp_path / "repo" / "Engine"
+    root.mkdir(parents=True)
+    manifest = {"display_name": "E", "description": "d", "short_description": "d", "tta": 0, "mc_dropout": 0}
+    (root / "app.json").write_text(json.dumps(manifest), encoding="utf-8")
+    for name, mode in (("Prediction.yml", "tile"), ("Prediction_uncertainty.yml", "resample")):
+        patch = f"  Dataset:\n    Patch:\n      patch_size: [0, 0, 0]\n      mode: {mode}\n"
+        (root / name).write_text(_CONFIG.replace("Predictor:\n", "Predictor:\n" + patch, 1), encoding="utf-8")
+    overrides = cli._with_run_options(
+        str(root), None, "Prediction.yml", None, None, None, no_downsample=True, uncertainty=uncertainty
+    )
+    assert overrides == (["Predictor.Dataset.Patch.mode=whole"] if held else [])
 
 
 def test_a_config_named_by_its_path_in_the_app_takes_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -130,6 +130,7 @@ evaluation they work together; in a prediction or a transform, each takes its ow
 | `-uncertainty` | Keep every model's result, for `uncertainty`. |
 | `--batch-size`, `--patch-size` | Patches per batch, and their size (one value for a cube). |
 | `--max-voxels N` | The pixels one pass may hold. Without it, KonfAI works it out from the card. |
+| `--no-downsample` | Never run an image on a coarser grid to make it fit: the run stops where the memory runs out. An app that cuts its images into patches is not concerned. |
 | `--set NAME=VALUE` | Change a setting, as `konfai-apps show` names it (`--set iterations=300`). On this machine, a path from the first key of the config works too: `--set Predictor.Dataset.batch_size=2`. A server refuses it. |
 | `--seed N` | The seed of the run. |
 | `--prediction-file` | Another prediction config of the app. |

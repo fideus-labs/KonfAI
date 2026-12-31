@@ -505,7 +505,9 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
                     # A batch over what the device holds halves before any patch shrinks: the patches stay whole.
                     batch_cap = self.dataset.batch_size = predictor.batch // 2
                     change = f"batch {batch_cap}, restarting."
-                elif self.dataset.patch is None and device is not None and self.size == 1:
+                elif self._reads_whole_cases():
+                    if device is None or self.size > 1:
+                        raise
                     raise vram.whole_image_out_of_memory(out_of_memory, device) from out_of_memory
                 elif self._vram_patch_template is None:
                     raise  # no free axis declared: not auto-patched
@@ -584,12 +586,19 @@ class Predictor(vram.VramAutoPatchMixin, DistributedObject):
         self.dataset.leave_out(self._done_cases, ())
         return self.dataset.get_data(world_size, written)[0][global_rank][0]
 
+    def _reads_whole_cases(self) -> bool:
+        """Whether each case reaches the network whole, with nothing left that a restart may cut or coarsen."""
+        patch = self.dataset.patch
+        if patch is None or patch.patch_size is None:
+            return True
+        return patch.mode == "whole" and self._vram_patch_template is not None
+
     def _presize_patch(self, gpu: int | None) -> bool:
         """Size the free patch axes before the first step: to the patch's pixel budget on ``gpu`` (None: the CPU)
         when the worst case holds more (cut into patches in ``tile`` mode, every case coarsened in ``resample`` mode),
         then rounded up to the model's valid input multiple (``_presize_free_axes``). True when the grids were re-cut."""
         patch, worst = self.dataset.patch, self.dataset.worst_case_shape()
-        budget = patch.voxel_budget(gpu) if patch is not None else None
+        budget = patch.voxel_budget(gpu) if patch is not None and patch.mode != "whole" else None
         if self._vram_patch_template is not None and worst is not None and budget:
             if patch.mode == "resample":
                 # A case taken whole holds its own grid, not the box around every case's: two images of a pair often

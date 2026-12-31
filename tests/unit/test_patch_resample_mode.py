@@ -75,8 +75,9 @@ def test_a_case_that_fits_is_not_resampled() -> None:
     assert Resample.coarsened(10**6).transform_shape("Volume", _CASE, _SHAPE, attribute) == _SHAPE
 
 
-def test_the_patch_mode_is_tile_or_resample() -> None:
+def test_the_patch_mode_is_tile_resample_or_whole() -> None:
     assert DatasetPatch([0, 0, 0]).mode == "tile"
+    assert DatasetPatch([0, 0, 0], mode="whole").mode == "whole"
     assert DatasetPatch([0, 0, 0], mode="resample", max_voxels=1000).max_voxels == 1000
     with pytest.raises(ConfigError):
         DatasetPatch([0, 0, 0], mode="shrink")

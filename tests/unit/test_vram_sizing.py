@@ -22,6 +22,8 @@ run (try, measure, shrink, retry), with synthetic probes (no GPU needed); the me
 primitive itself runs on a real CUDA device when one is present.
 """
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 from konfai.data.patching import DatasetPatch
@@ -325,6 +327,25 @@ def test_resident_weights_take_what_a_measured_batch_leaves_of_the_usable_vram(m
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda device: (1000, 4000))
     assert resident_room(torch.device("cuda", 0)) == 1000 * 0.8 * (1 - BATCH_SHARE)
     assert resident_room(torch.device("cpu")) == 0.0
+
+
+@pytest.mark.parametrize(
+    ("patch", "whole"),
+    [
+        (None, True),
+        (DatasetPatch(patch_size=None, mode="whole"), True),
+        (DatasetPatch(patch_size=[0, 0, 0], mode="whole"), True),
+        (DatasetPatch(patch_size=[128, 128, 128], mode="whole"), False),  # its size is fixed: it is cut all the same
+        (DatasetPatch(patch_size=[0, 0, 0]), False),  # a restart cuts it
+        (DatasetPatch(patch_size=[0, 0, 0], mode="resample"), False),  # or coarsens it
+    ],
+)
+def test_a_run_knows_when_its_cases_are_read_whole(patch, whole):
+    """Once the card is full, such a run says what the image needs: PyTorch's own error does not."""
+    predictor = Predictor.__new__(Predictor)
+    predictor.dataset = SimpleNamespace(patch=patch)
+    predictor._capture_vram_patch_template(patch)
+    assert predictor._reads_whole_cases() is whole
 
 
 def test_a_re_plan_the_dataset_refuses_ends_the_run_on_the_memory_error(capsys):

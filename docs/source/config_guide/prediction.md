@@ -82,7 +82,8 @@ Patch:
 ```
 
 A size without `0` is never changed. With `mode: resample`, an image too large is predicted whole on a coarser grid and
-the result is brought back to its own grid.
+the result is brought back to its own grid. With `mode: whole`, it is predicted as it is, and the run stops where the
+memory runs out.
 
 ## Several models
 
