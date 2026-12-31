@@ -11,7 +11,8 @@
 - **No orientation step at all**: a tool that reads the array and never its header takes it as it is stored, so the
   order its training images were stored in is part of the method. Read it in the authors' example and in the images
   they trained on, and state it (`Canonical(resample: false, orientation: RAS)`). On a case stored another way their
-  tool's own result changes: turn the case to that order before you run it.
+  tool's result changes and the port's does not: compare on a case stored in that order, run one stored another way
+  untouched too, and report how far apart the two are there.
 - **Grid rule** (voxel count and where voxel 0 lands):
   - MONAI: voxel 0's centre kept, `round((n-1) s/s' + 1)`.
   - scipy zoom (TotalSegmentator): corners aligned, `round(n s/s')`, and a float64 cast before it when the authors'
@@ -58,8 +59,9 @@
 - `Mask` names the source group on disk (`Volume_1`).
 - Every group read with the input's windows (a mask too) needs the input's shape-changing stages.
 - `Resample grid: faces` is nnU-Net's rule whole: an axis over three times coarser than the finest is taken apart, nearest
-  between its slices. When the authors interpolate thick slices in 3D, KonfAI's default grid does, with the same outer
-  faces but `floor(n s/s')` voxels: hold that count to theirs.
+  between its slices. It leaves the interpolation at linear: an image takes `interpolation: bspline` with it.
+  When the authors interpolate thick slices in 3D, KonfAI's default grid does, with the same outer faces but
+  `floor(n s/s')` voxels: hold that count to theirs.
 - Easy to miss among the built-ins: `Resample grid: faces|zoom|centers`, `interpolation:
   bspline|nearest_even`, `inverse_interpolation`, `antialias: triangle|gaussian`; `Canonical(resample: false)`;
   `Crop source, labels, margin_mm, fill`; app.json `"needs"`. Prefer them to a custom stage.

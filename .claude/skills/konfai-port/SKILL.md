@@ -142,7 +142,7 @@ When the page finds no graphics card on Linux, start Chrome with `--enable-unsaf
 ## Report
 
 A `REPORT.md` in the app's folder: the form and why, the cases, each comparison's numbers with the authors' own spread,
-a line a setting (its values, how far the port is from the authors, how far the setting moves the authors' own result),
+a line a setting (its values, how far the port is from the authors, how far the setting moves their result and the port's),
 every operation that is not the authors', when it shows and what it costs,
 the peak memory at both sizes, whether it runs in the browser, what the port leaves out and what that costs, the
 licences of the weights and of their training data. It is published with the app: no local path, machine name or
