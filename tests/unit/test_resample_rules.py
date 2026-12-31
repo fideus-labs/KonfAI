@@ -133,6 +133,22 @@ def test_a_resample_on_the_faces_grid_counts_its_voxels_and_comes_back(
     assert tuple(restored.shape[1:]) == shape
 
 
+def test_the_way_back_judges_the_axis_apart_on_the_grid_read_or_on_the_case_s() -> None:
+    """A case thick along x on a grid thick along z: the way back resamples z apart, or x under ``case_axis_first``."""
+    for first, axis in ((False, 0), (True, 2)):
+        stage = Resample(
+            spacing=[1.0, 1.0, 5.0], grid="faces", interpolation="bspline", inverse_interpolation="linear",
+            case_axis_first=first,
+        )  # fmt: skip
+        attribute = Attribute(geometry([0.0, 0.0, 0.0], [6.0, 1.0, 1.0], None))
+        read = stage("case", torch.from_numpy(_RNG.normal(size=(1, 30, 20, 8)).astype(np.float32)), attribute)
+        back = stage.inverse("case", read.clone(), attribute)
+        want = resample_faces(read.numpy(), (30, 20, 8), 1, axis).astype(np.float32)
+        np.testing.assert_array_equal(back.numpy(), want)
+    with pytest.raises(TransformError, match="case_axis_first"):
+        Resample(spacing=[1.0, 1.0, 5.0], case_axis_first=True)
+
+
 def _zoomed(volume: np.ndarray, spacing: list[float], card: bool = False, **kwargs) -> torch.Tensor:
     stage = Resample(spacing=spacing, **kwargs)
     if card:

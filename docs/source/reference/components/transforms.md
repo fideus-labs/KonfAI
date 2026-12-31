@@ -42,7 +42,7 @@ loaded whole.
 
 | Name | Purpose | Key arguments (defaults) | Shape | Inv | Stream |
 | --- | --- | --- | --- | --- | --- |
-| `Resample` | Change the grid, and optionally apply a map ({doc}`../../config_guide/transform`). | `spacing`, `scale`, `shape`, `reference`, `reference_group`, `reference_dataset`, `transforms`, `field`, `field_group`, `align="extent"`, `interpolation=None`, `fill=0.0`, `inverse=True`, `inverse_interpolation=None`, `grid="konfai"`, `inverse_fill=None`, `antialias=None`, `antialias_border="mirror"`, `antialias_sigma=0.0`, `tolerance=0.0` ([values](#resample-options)) | yes | yes (the grid change) | yes |
+| `Resample` | Change the grid, and optionally apply a map ({doc}`../../config_guide/transform`). | `spacing`, `scale`, `shape`, `reference`, `reference_group`, `reference_dataset`, `transforms`, `field`, `field_group`, `align="extent"`, `interpolation=None`, `fill=0.0`, `inverse=True`, `inverse_interpolation=None`, `grid="konfai"`, `inverse_fill=None`, `antialias=None`, `antialias_border="mirror"`, `antialias_sigma=0.0`, `tolerance=0.0`, `case_axis_first=False` ([values](#resample-options)) | yes | yes (the grid change) | yes |
 | `TransformPoints` | Push landmarks (`[N, 3]`, LPS) through stored transforms. This is the map a `Resample` with the same `transforms` pulls an image back through, so fixed landmarks land in the moving image (a registration's TRE). | `transforms` | no | no | no |
 | `Displace` | Move landmarks by the case's displacement field: `TransformPoints` of that one group. | `field_group="DVF"` | no | no | no |
 | `TransformToField` | A case's transform as a displacement field, so the metrics of a field can read it. A stored field is kept as it is. An affine, a B-spline or their composite is sampled on the grid of `reference_group` (the fixed image). | `group="Volume_0", reference_group="Reference_0"` | grid, channels | no | a stored field |
@@ -71,7 +71,8 @@ from its header, so a stack of fields spreads per component.
 - `grid`: how a `spacing` grid is placed.
   - `konfai`: the default.
   - `faces`: `round(s / s' * n)` voxels, the outer faces kept. An axis over three times the finest spacing is
-    resampled apart, by nearest neighbour.
+    resampled apart, by nearest neighbour, judged on the grid read, then on the other. `case_axis_first: true` judges
+    the case's first on the way back too.
   - `zoom`: scipy's `zoom` with its corners aligned (its voxel count and sums, to the bit).
   - `centers`: `round((n - 1) s / s' + 1)` voxels, voxel 0's center kept.
   - `ceil`: `ceil(n s / s')` voxels of `s'` exactly, the lower outer faces kept (TorchIO's count).

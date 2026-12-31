@@ -997,7 +997,8 @@ class Resample(TransformInverse):
     ``grid`` places a ``spacing`` grid by a rule (:class:`_RuleGrid`): ``konfai`` (the default, ``align``
     decides), ``faces`` (``round(s / s' * n)`` pixels, extents aligned; ``linear`` and ``bspline`` are
     scikit-image's ``resize`` orders 1 and 3, clipped to the input's range, and an axis whose spacing is over
-    three times the finest is resampled apart, by nearest neighbor), ``zoom`` (``scipy.ndimage.zoom`` with
+    three times the finest is resampled apart, by nearest neighbor, judged on the grid read, then on the other;
+    ``case_axis_first`` judges the case's first on the way back too), ``zoom`` (``scipy.ndimage.zoom`` with
     its corners aligned, the header's spacing ``s / (s / s')``), ``centers`` (pixel 0
     kept, ``round((n - 1) s / s' + 1)`` pixels), ``ceil`` (``ceil(n s / s')`` pixels of ``s'`` exactly, the lower
     outer faces aligned), ``ceil_nifti`` (the same with ``s`` as the case's NIfTI holds it in float32: lab2im's
@@ -1074,8 +1075,15 @@ class Resample(TransformInverse):
         antialias_sigma: float = 0.0,
         tolerance: float = 0.0,
         scale: list[float] | None = None,
+        case_axis_first: bool = False,
     ) -> None:
         super().__init__(inverse)
+        if case_axis_first and grid != "faces":
+            raise TransformError(
+                f"'Resample' was given case_axis_first on grid '{grid}'.",
+                "Only grid: faces resamples an axis apart: ask for it, or drop case_axis_first.",
+            )
+        self.case_axis_first = case_axis_first
         self.antialias = _antialias_mode(antialias, interpolation, shape, transforms, field, field_group, align)
         self.antialias_border = checked_border("Resample", antialias_border)
         self.antialias_sigma = float(antialias_sigma)
@@ -1964,14 +1972,15 @@ class Resample(TransformInverse):
     def _separate_axis(self, case: Grid | np.ndarray, name: str, forward: bool) -> int | None:
         """The axis the faces grid resamples apart (``grid: faces``), from the case's grid (or its spacing
         ``(x, y, z)``): judged forward on the case's spacing then the one asked for, back on the one asked for then
-        the case's."""
+        the case's (``case_axis_first``: as forward)."""
         if self.grid != "faces":
             return None
         spacing = case.spacing_xyz if isinstance(case, Grid) else np.asarray(case, dtype=np.float64)
         asked = cast("np.ndarray", cast("_DerivedGrid", self._target).spacing)
         wanted = np.where(asked > 0, asked, spacing)
         case_zyx, wanted_zyx = [float(v) for v in spacing[::-1]], [float(v) for v in wanted[::-1]]
-        return separate_axis(case_zyx, wanted_zyx) if forward else separate_axis(wanted_zyx, case_zyx)
+        case_first = forward or self.case_axis_first
+        return separate_axis(case_zyx, wanted_zyx) if case_first else separate_axis(wanted_zyx, case_zyx)
 
     def _by_spline(self, mode: str, case: Grid, name: str, forward: bool) -> tuple[bool, int | None]:
         """Whether this resample runs through :mod:`konfai.data.spline` (scipy's and scikit-image's arithmetic, on
