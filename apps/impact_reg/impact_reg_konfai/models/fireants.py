@@ -1274,9 +1274,9 @@ def _stage_images(
     fixed, moving, fixed_mask, moving_mask, device: str, metric: str, masked: bool, winsorize: bool = True
 ) -> list:
     """The fixed and moving FireANTs images of a stage scoring ``metric``: rescaled for MI (see ``_unit_range``) unless
-    ``winsorize`` is off, as they are for the others. FireANTs' Image takes a SimpleITK image directly, so they cross in memory with their
-    geometry. Masked mode wants the mask as the last channel of BOTH images (all ones where one side has none) and a
-    ``masked_`` metric prefix."""
+    ``winsorize`` is off, as they are for the others. FireANTs' Image takes a SimpleITK image directly, so they cross in
+    memory with their geometry. Masked mode wants the mask as the last channel of BOTH images (all ones where one side
+    has none) and a ``masked_`` metric prefix."""
     from fireants.io import Image
     from fireants.io.imagemask import apply_mask_to_image, generate_image_mask_allones
 
