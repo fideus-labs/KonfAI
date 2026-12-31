@@ -41,8 +41,10 @@ theirs at the pin, in the order a case goes through them, from the reader to the
   way, different, missing, or added;
 - the branches the cases at hand do not take too: thick slices, a tilted image, a single slice, an empty mask, an image
   smaller than the window;
-- an operation written another way is held to theirs on its own, both functions on one small array;
-- one that is different, missing or added is brought to theirs, or named in the report with when it shows and what it costs.
+- an operation written another way is held to theirs on its own, both functions on one small array of the case's type that
+  holds what can part them: ties (`round` against `floor(x + 0.5)`), zeros, the bounds of a clip, the edge of a window;
+- one that is different, missing or added is brought to theirs. Where that cannot be done, the port is not the authors'
+  method there: the report says so, with when it shows and what it costs.
 
 Have it read by someone, or an agent, who did not write the port.
 
