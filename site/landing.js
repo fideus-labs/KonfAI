@@ -391,7 +391,7 @@ var embedded = function (ref, chain) { return '<script type="module" src="' + ED
 var WHERE = "  # its last line says where the result is";
 var COMMANDS = {
   pair: function (app) { // a registration: impact-reg-konfai reads IMPACT-Reg's repository unless told another. Its uncertainty is how two presets disagree
-    var first = app.preset || "", pairs = [first].concat(app.presets.filter(function (p) { return p !== first; })).slice(0, 2).map(function (p) { return app.name + (p ? "#" + p : ""); }), named = pairs[0];
+    var first = app.preset || "", sets = function (p) { return String(((app.said.presets || {})[p] || {}).set || ""); }, pairs = [first].concat(app.presets.filter(function (p) { return sets(p) !== sets(first); })).slice(0, 2).map(function (p) { return app.name + (p ? "#" + p : ""); }), named = pairs[0];
     var wrote = "output/P000/" + (app.said.outputs && app.said.outputs.DisplacementField ? "DisplacementField.mha" : "Transform.h5");
     var home = app.ref.split(":")[0], away = home !== "VBoussot/ImpactReg", run = (away ? "KONFAI_IMPACTREG_REPO=" + word(home) + " " : "") + "impact-reg-konfai ", both = " -f fixed.nii.gz -m moving.nii.gz";
     var python = function (lines) { return script("from pathlib import Path\n" + (away ? 'import os\n\nos.environ["KONFAI_IMPACTREG_REPO"] = ' + JSON.stringify(home) + "  # before the import\n" : "") + "from impact_reg_konfai.impact_reg import ImpactRegKonfAIApp\n", "app = ImpactRegKonfAIApp()\n" + lines); };
