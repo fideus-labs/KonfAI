@@ -74,8 +74,9 @@ from its header, so a stack of fields spreads per component.
     resampled apart, by nearest neighbour.
   - `zoom`: scipy's `zoom` with its corners aligned (its voxel count and sums, to the bit).
   - `centers`: `round((n - 1) s / s' + 1)` voxels, voxel 0's center kept.
-  - `ceil`: `ceil(n s / s')` voxels of `s'` exactly, the lower outer faces kept (lab2im's `resample_volume`, with
-    `fill: edge`).
+  - `ceil`: `ceil(n s / s')` voxels of `s'` exactly, the lower outer faces kept (TorchIO's count).
+  - `ceil_nifti`: `ceil`'s, with `s` the length of the axis in the float32 affine of the case's NIfTI (lab2im's
+    `resample_volume`, with `fill: edge`): its rounding gives a tilted case of 192 voxels of 1 mm 193 of them.
   - `floor`: `floor(n s / s')` voxels, placed as `ceil`'s (torch's `interpolate(scale_factor=...)`, with
     `fill: edge`).
 
