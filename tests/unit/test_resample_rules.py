@@ -391,6 +391,14 @@ def test_the_ceil_nifti_grid_counts_a_tilted_case_on_the_affine_of_its_nifti(tmp
     assert more
 
 
+def test_the_ceil_nifti_grid_keeps_an_axis_left_at_0_and_takes_a_plane() -> None:
+    """0.8 mm is above itself in float32: an axis kept at it keeps its 320 pixels, one asked for at 0.8 gets a 321st."""
+    header = geometry([0.0, 0.0], [0.8, 1.0], None)
+    for asked, want in ((0.0, [4, 320]), (0.8, [4, 321])):
+        stage = Resample(spacing=[asked, 1.0], grid="ceil_nifti")
+        assert stage.transform_shape("CT", "P", [4, 320], Attribute(header)) == want
+
+
 def test_a_volume_at_the_spacing_asked_for_but_for_float32_is_kept() -> None:
     """198 pixels of 1.49999988 mm are 197.99998 of 1.5: all are kept, and none is interpolated."""
     header = geometry([0.0, 0.0], [float(np.float32(1.49999988)), 1.5], None)

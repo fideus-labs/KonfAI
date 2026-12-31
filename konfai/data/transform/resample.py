@@ -220,14 +220,15 @@ def _nifti_axes(direction: np.ndarray, spacing: np.ndarray) -> np.ndarray:
     a direction that has none, the axes ITK writes: the orthogonal matrix nearest the direction
     (``nifti_make_orthog_mat44``, there after one step), times the spacing."""
     single, double = np.float32, np.float64
-    lead = direction[np.abs(direction).argmax(axis=0), range(3)]  # the largest number of each column
+    axis = range(len(spacing))
+    lead = direction[np.abs(direction).argmax(axis=0), axis]  # the largest number of each column
     near = (lead * spacing).astype(single)
     halves = sorted(range(-8, 9), key=abs)  # of a float32 step: the ones under a power of two are half as long
     leads = (near + np.outer(halves, np.spacing(near)) / 2).astype(single)
     read = direction * (leads.astype(double) / lead)[:, None]
     exact = np.isclose(read, read.astype(single), rtol=1e-14, atol=0).all(axis=1)
     if exact.any(axis=0).all():
-        return read[exact.argmax(axis=0), :, range(3)].T.astype(single)
+        return read[exact.argmax(axis=0), :, axis].T.astype(single)
     axes = direction.T.astype(single)
     axes *= (1 / np.sqrt((axes * axes).sum(axis=1).astype(double)))[:, None].astype(single)
     back = np.linalg.inv(axes.astype(double)).T.astype(single)
@@ -270,7 +271,9 @@ class _RuleGrid(_DerivedGrid):
         scales = np.zeros(source.rank) if self.scale is None else self.scale
         spacing = source.spacing_xyz
         if self.rule == "ceil_nifti":
-            spacing = np.linalg.norm(_nifti_axes(source.direction_xyz, spacing).astype(np.float64), axis=0)
+            lengths = np.linalg.norm(_nifti_axes(source.direction_xyz, spacing).astype(np.float64), axis=0)
+            asked = cast("np.ndarray", self.scale if self.spacing is None else self.spacing)
+            spacing = np.where(asked > 0, lengths, spacing)  # an axis left at 0 keeps the case's
         sizes = []
         for n, s, t, scale in zip(source.size_zyx, spacing[::-1], wanted[::-1], scales[::-1], strict=True):
             if self.rule == "faces":

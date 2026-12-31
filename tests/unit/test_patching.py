@@ -26,7 +26,7 @@ from typing import cast
 import numpy as np
 import pytest
 import torch
-from konfai.data.augmentation import DataAugmentationsList, Flip, Rotate
+from konfai.data.augmentation import DataAugmentationsList, Flip, Permute, Rotate
 from konfai.data.materialize import CaseMaterializer
 from konfai.data.patching import (
     Accumulator,
@@ -1286,6 +1286,30 @@ def test_a_mirrored_copy_is_cut_on_the_case_s_windows_mirrored(streaming_dataset
         copy = blended(volume.flip(dims), a, lambda window: window * ramp).flip(dims)
         windows = blended(volume, 0, lambda window, dims=dims: (window.flip(dims) * ramp).flip(dims))
         torch.testing.assert_close(copy, windows, rtol=0, atol=1e-2 if combine_cls is GaussianFloat16 else 1e-6)
+
+
+def test_the_axes_a_copy_mirrors_follow_a_swap_and_leave_out_a_draw_of_another_group(streaming_dataset_stub):
+    """A mirror along the first axis, then a swap of the first two: the windows are mirrored along the second. A draw
+    kept to another group mirrors none of this one's."""
+    for group, want in (("CT", (1,)), ("MASK", ())):
+        copies = DataAugmentationsList(nb=1, data_augmentations={})
+        flip, swap = Flip(f_prob=[1, 0, 0]), Permute(prob_permute=[1, 0])
+        flip.load(1.0)
+        swap.load(1.0)
+        flip.groups = ["CT"]
+        copies.data_augmentations = [flip, swap]
+        manager = DatasetManager(
+            index=0,
+            group_src="CT",
+            group_dest=group,
+            name="CASE_000",
+            dataset=cast(Dataset, streaming_dataset_stub(np.zeros((1, 5, 6, 7), dtype=np.float32))),
+            patch=DatasetPatch(patch_size=[4, 4, 4], overlap=0.5, placement="spread"),
+            transforms=[],
+            data_augmentations_list=[copies],
+        )
+        assert manager.shapes[1] == [6, 5, 7]
+        assert manager.patch.mirrored(1) == want
 
 
 @pytest.mark.parametrize("placement", ["end", "spread"])

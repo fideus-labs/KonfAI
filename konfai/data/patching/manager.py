@@ -403,10 +403,14 @@ class DatasetManager:
         self.total_augmentations = expand.nb
 
     def _mirrored(self, stages: Iterable[Any], a: int) -> set[int]:
-        """The axes the draws among ``stages`` mirror copy ``a`` along: two mirrors of an axis are none."""
+        """The axes the draws among ``stages`` mirror copy ``a`` along, followed through those that reorder the axes: two
+        mirrors of an axis are none."""
         axes: set[int] = set()
         for stage in stages:
             if isinstance(stage, DataAugmentation):
+                remap = stage.axis_remap(self.index, a)
+                if remap is not None:
+                    axes = {axis for axis, (source, mirrored) in enumerate(remap) if (source in axes) != mirrored}
                 axes ^= stage.mirrored(self.index, a)
         return axes
 
@@ -435,11 +439,16 @@ class DatasetManager:
                 seed = data_augmentations.draw_seed
                 with contextlib.nullcontext() if seed is None else _drawn_from(seed, self.name, kind, occurrence):
                     shape = data_augmentation.state_init(self.index, shape, foldings)
+            reached = [
+                draw
+                for draw in data_augmentations.data_augmentations
+                if draw.groups is None or self.group_dest in draw.groups
+            ]
             for it, s in enumerate(shape):
                 self._adopt_case_facts(foldings[it], caches_attribute[it])
                 self.cache_attributes.append(caches_attribute[it])
                 self.shapes.append(s)
-                self.patch.load(s, i, self._mirrored(data_augmentations.data_augmentations, it))
+                self.patch.load(s, i, self._mirrored(reached, it))
                 i += 1
             self.total_augmentations += data_augmentations.nb
 

@@ -1931,6 +1931,7 @@ class FireANTsEngine:
             PlaneHeader,
             field_map,
             lift_plane_field,
+            mapped_quantiles,
             mapped_translation,
             mapped_window,
             mmap_image,
@@ -1989,13 +1990,17 @@ class FireANTsEngine:
 
         def sources(metric: str, with_masks: bool) -> list:
             """The fixed and moving images of a stage scoring ``metric``, read by boxes: rescaled for MI (see
-            ``_unit_range``, the percentiles taken by passes over the twin), with the mask as a last channel of both in
-            masked mode (all ones where a side has none)."""
-            pair = []
+            ``_unit_range``, the percentiles taken by passes over the twin; without ``winsorize_mi``, divided by the
+            pair's largest value, one scale for every packet of boxes, where FireANTs takes each level's), with the
+            mask as a last channel of both in masked mode (all ones where a side has none)."""
+            pair, largest = [], 1.0
+            if metric == "mi" and not self._winsorize_mi:
+                largest = max(1.0, *(mapped_quantiles(image, 1.0)[0] for image in mapped.values()))
             for side in ("fixed", "moving"):
                 source = ArraySource(mapped[side].array[None], device)
-                if metric == "mi" and self._winsorize_mi:
-                    source = RescaledSource(source, *mapped_window(mapped[side]), _UNIT_TOP)
+                if metric == "mi":
+                    window = mapped_window(mapped[side]) if self._winsorize_mi else (None, largest)
+                    source = RescaledSource(source, *window, _UNIT_TOP)
                 pair.append(StackedSource([source, mask_source(side)]) if with_masks else source)
             return pair
 
