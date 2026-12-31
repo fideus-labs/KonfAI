@@ -256,6 +256,7 @@ class DatasetManager:
         # list would let a later mutation of it move a grid already handed out.
         self.patch = copy.copy(patch) if patch is not None else DatasetPatch(_shape)
         self.patch.patch_size, self.patch._shapes = copy.copy(self.patch.patch_size), {}
+        self.patch._mirrored = {}
         self.patch.load(_shape, 0)
         # The spatial grid each copy's patches are cut on: the un-augmented copy's is the source shape
         # folded by the transforms, and a copy whose draw changes shape (Permute, Mask) has its own.
@@ -398,8 +399,16 @@ class DatasetManager:
             self._adopt_case_facts(foldings[index], attributes[index])
             self.cache_attributes.append(attributes[index])
             self.shapes.append(list(shapes[index]))
-            self.patch.load(list(shapes[index]), index + 1)
+            self.patch.load(list(shapes[index]), index + 1, self._mirrored(self._expand_post, index))
         self.total_augmentations = expand.nb
+
+    def _mirrored(self, stages: Iterable[Any], a: int) -> set[int]:
+        """The axes the draws among ``stages`` mirror copy ``a`` along: two mirrors of an axis are none."""
+        axes: set[int] = set()
+        for stage in stages:
+            if isinstance(stage, DataAugmentation):
+                axes ^= stage.mirrored(self.index, a)
+        return axes
 
     def _draw_augmentation_lists(self, reset_state: bool) -> None:
         """The training form: copies declared as ``Dataset.augmentations`` lists, applied after the
@@ -430,7 +439,7 @@ class DatasetManager:
                 self._adopt_case_facts(foldings[it], caches_attribute[it])
                 self.cache_attributes.append(caches_attribute[it])
                 self.shapes.append(s)
-                self.patch.load(s, i)
+                self.patch.load(s, i, self._mirrored(data_augmentations.data_augmentations, it))
                 i += 1
             self.total_augmentations += data_augmentations.nb
 

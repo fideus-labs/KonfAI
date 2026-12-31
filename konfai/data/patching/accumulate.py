@@ -46,7 +46,10 @@ class Accumulator:
         batch: bool = True,
         sweep_axis: int = 0,
         placement: Placement = "pad",
+        mirrored: tuple[int, ...] = (),
     ) -> None:
+        #: The axes the grid's windows are mirrored along (``Patch.mirrored``), the blend's window with them.
+        self.mirrored = mirrored
         #: The grid's ``Patch.placement``: where a padded patch holds its in-volume pixels (``_inside``), and whether
         #: a floored blend weight applies (``end``).
         self.placement = placement
@@ -127,7 +130,7 @@ class Accumulator:
         extents = list(data.shape[n:])
         # Clamp each spatial destination to the volume and crop the patch to it, BEFORE weighting.
         dest = [slice(s.start, min(s.stop, self.shape[dim])) for dim, s in enumerate(patch_slice)]
-        crop = [self._inside(data.shape[n + dim], d.stop - d.start) for dim, d in enumerate(dest)]
+        crop = [self._inside(dim, data.shape[n + dim], d.stop - d.start) for dim, d in enumerate(dest)]
         data = data[tuple([slice(None)] * n + crop)]
         sweep = self.sweep_axis
         dest[sweep] = slice(dest[sweep].start - row_offset, dest[sweep].stop - row_offset)
@@ -140,7 +143,8 @@ class Accumulator:
             result[slices_dest] = data
         elif self._float16_sums:
             # The patch times the window in the output's dtype, added to the float16 sum.
-            window = cast(GaussianFloat16, self.patch_combine).weights(extents).to(data.device)[tuple(crop)]
+            window = cast(GaussianFloat16, self.patch_combine).weights(extents).flip(self.mirrored)
+            window = window.to(data.device)[tuple(crop)]
             result[slices_dest] += data * window
             cast(torch.Tensor, self._window_sums)[tuple(dest)] += window
         elif self._fold is not None:
@@ -164,10 +168,10 @@ class Accumulator:
             else:  # whole weights alone (``_castable``); a bool layer blends as a union, which addcmul does not take
                 result[slices_dest] += data * weight
 
-    def _inside(self, length: int, extent: int) -> slice:
+    def _inside(self, dim: int, length: int, extent: int) -> slice:
         """Where the ``extent`` in-volume pixels of a patch of ``length`` sit in it (``Patch.get_read_plan``): first
-        under ``pad``, else in its middle, the floor of the padding before them."""
-        start = 0 if self.placement == "pad" else max(length - extent, 0) // 2
+        under ``pad``, else in its middle, the floor of the padding before them (the ceiling on a mirrored axis)."""
+        start = 0 if self.placement == "pad" else (max(length - extent, 0) + (dim in self.mirrored)) // 2
         return slice(start, start + extent)
 
     def _kept_box(self, patch_slice: tuple[slice, ...]) -> tuple[slice, ...]:
@@ -202,10 +206,11 @@ class Accumulator:
                 length = self.patch_slices[0][dim].stop - self.patch_slices[0][dim].start
                 window = combine.windows_1d[dim]
                 window = window.expand(length) if window.numel() == 1 else window
+                window = window.flip(0) if dim in self.mirrored else window
                 total = torch.zeros(extent)
                 for start in self._positions()[dim]:
                     stop = min(start + length, extent)
-                    total[start:stop] += window[self._inside(length, stop - start)]
+                    total[start:stop] += window[self._inside(dim, length, stop - start)]
                 windows.append(window)
                 totals.append(total)
             self._geometry = (windows, totals)
@@ -235,7 +240,7 @@ class Accumulator:
         if key not in self._shares:
             windows, totals = self._weight_geometry()
             window = windows[dim]
-            share = window[self._inside(window.numel(), extent)] / totals[dim][start : start + extent]
+            share = window[self._inside(dim, window.numel(), extent)] / totals[dim][start : start + extent]
             share = self._castable(share, data).to(device=data.device, dtype=data.dtype)
             self._shares[key] = None if torch.equal(share, torch.ones_like(share)) else share
         return self._shares[key]
@@ -268,7 +273,11 @@ class Accumulator:
     def _placed(self, patch: tuple[slice, ...]) -> tuple[list[slice], list[slice]]:
         """Where the in-volume pixels of ``patch`` go in the volume, and where they sit in it."""
         dest = [slice(s.start, min(s.stop, extent)) for s, extent in zip(patch, self.shape, strict=True)]
-        return dest, [self._inside(s.stop - s.start, d.stop - d.start) for s, d in zip(patch, dest, strict=True)]
+        inside = [
+            self._inside(dim, s.stop - s.start, d.stop - d.start)
+            for dim, (s, d) in enumerate(zip(patch, dest, strict=True))
+        ]
+        return dest, inside
 
     def _floored_share(self, data: torch.Tensor, patch_slice: tuple[slice, ...]) -> torch.Tensor:
         """This patch's share of a floored weight (``PathCombine.min_weight``) at each of its in-volume pixels.
@@ -365,8 +374,9 @@ class StreamingAccumulator(Accumulator):
         batch: bool = True,
         sweep_axis: int = 0,
         placement: Placement = "pad",
+        mirrored: tuple[int, ...] = (),
     ) -> None:
-        super().__init__(patch_slices, patch_size, patch_combine, batch, sweep_axis, placement)
+        super().__init__(patch_slices, patch_size, patch_combine, batch, sweep_axis, placement, mirrored)
         sweep = self.sweep_axis
         self._window = min(
             max(patch[sweep].stop - patch[sweep].start for patch in self.patch_slices), self.shape[sweep]

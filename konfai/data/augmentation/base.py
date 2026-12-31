@@ -274,6 +274,14 @@ class DataAugmentation(NeedDevice, ABC):
     def _axis_remap(self, index: int, a: int) -> AxisRemap | None:
         return None
 
+    def mirrored(self, index: int, a: int) -> set[int]:
+        """The spatial axes copy *a*'s draw mirrors, none for a copy it did not select: a patch grid placed
+        ``spread`` mirrors its windows with them."""
+        return self._mirrored(index, self._slot(index, a)) if a in self.who_index[index] else set()
+
+    def _mirrored(self, index: int, a: int) -> set[int]:
+        return set()
+
     def measured_region_source(
         self,
         index: int,

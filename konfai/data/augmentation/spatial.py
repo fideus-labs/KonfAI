@@ -530,6 +530,10 @@ class Flip(DataAugmentation):
                         result[c] -= 2 * float(u) * projection
         return result
 
+    def _mirrored(self, index: int, a: int) -> set[int]:
+        # ``flip`` holds channel-first tensor dims, so spatial axis k is dim k + 1.
+        return {dim - 1 for dim in self.flip[index][a]}
+
     def _patch_locality(self, index: int, a: int, cache_attribute: Attribute) -> PatchLocality:
         # A mirror is a bijection on the pixels (ORIENTATION). Negating a component channel is a
         # per-pixel map, but it changes the values, so a later GLOBAL_STAT cannot seed from the stored volume.
@@ -542,9 +546,8 @@ class Flip(DataAugmentation):
         target_slices: tuple[slice, ...],
         source_spatial_shape: list[int],
     ) -> list[slice]:
-        # ``flip`` holds channel-first tensor dims, so spatial axis k is dim k + 1.
-        dims = self.flip[index][a]
-        remap: AxisRemap = [(k, (k + 1) in dims) for k in range(len(target_slices))]
+        mirrored = self._mirrored(index, a)
+        remap: AxisRemap = [(k, k in mirrored) for k in range(len(target_slices))]
         return remap_region(target_slices, source_spatial_shape, remap)
 
     def _compute(self, name: str, index: int, a: int, tensor: torch.Tensor) -> torch.Tensor:

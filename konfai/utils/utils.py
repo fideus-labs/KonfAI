@@ -24,7 +24,7 @@ import itertools
 import os
 import pkgutil
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from math import ceil, prod, ulp
 from pathlib import Path
@@ -362,9 +362,10 @@ def get_patch_slices_from_shape(
     declared_free_axis: bool | None = None,
     sweep_axis: int = 0,
     placement: Placement = "pad",
+    mirrored: Sequence[int] = (),
 ) -> list[tuple[slice, ...]]:
     """The patch grid of ``shape``, ordered with ``sweep_axis`` outermost, its windows placed by ``placement``
-    (:data:`Placement`)."""
+    (:data:`Placement`), then mirrored along the ``mirrored`` axes."""
 
     # A free (``0``) axis concretizes to THIS case's extent, rounded up to the model's ``multiple``.
     template = [0] * len(shape) if patch_size is None else patch_size
@@ -420,6 +421,8 @@ def get_patch_slices_from_shape(
                 break
             slices[dim].append(slice(start, end))
             index += 1
+    for dim in mirrored:
+        slices[dim] = [slice(shape[dim] - s.stop, shape[dim] - s.start) for s in reversed(slices[dim])]
 
     return _sweep_first(slices, sweep_axis)
 

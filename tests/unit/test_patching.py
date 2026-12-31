@@ -26,7 +26,7 @@ from typing import cast
 import numpy as np
 import pytest
 import torch
-from konfai.data.augmentation import DataAugmentationsList, Rotate
+from konfai.data.augmentation import DataAugmentationsList, Flip, Rotate
 from konfai.data.materialize import CaseMaterializer
 from konfai.data.patching import (
     Accumulator,
@@ -1246,6 +1246,46 @@ def test_a_patch_places_on_the_stride_unless_told_and_carries_its_placement(stre
     )
     assert manager.patch is not patch and manager.patch.placement == "spread"
     assert [s[1].start for s in manager.patch.get_patch_slices()] == [0, 57, 115, 172]
+
+
+@pytest.mark.parametrize("combine_cls", [Gaussian, GaussianFloat16])
+def test_a_mirrored_copy_is_cut_on_the_case_s_windows_mirrored(streaming_dataset_stub, monkeypatch, combine_cls):
+    """Under ``spread``, a copy ``Flip`` mirrors gives what mirroring each window gives, where the padding is odd (11
+    voxels under a patch of 16) and the starts round to one side (0, 4 and 7 on 17 voxels): the network, which weighs
+    a pixel by its place in the window, reads the same windows, and each answer keeps its blend weight."""
+    monkeypatch.setenv("KONFAI_STATE", "PREDICTION")
+    copies = DataAugmentationsList(nb=3, data_augmentations={})
+    flip = Flip(f_prob=[1, 1])
+    flip.load(1.0)
+    copies.data_augmentations = [flip]
+    volume = torch.randn(1, 11, 17)
+    manager = DatasetManager(
+        index=0,
+        group_src="CT",
+        group_dest="CT",
+        name="CASE_000",
+        dataset=cast(Dataset, streaming_dataset_stub(volume.numpy())),
+        patch=DatasetPatch(patch_size=[16, 10], overlap=0.5, pad_value=0, placement="spread"),
+        transforms=[],
+        data_augmentations_list=[copies],
+    )
+    patch, combine = manager.patch, combine_cls()
+    combine.set_patch_config([16, 10], blend_overlap(0.5, [16, 10]))
+    ramp = torch.arange(160.0).reshape(1, 16, 10) / 160
+
+    def blended(source: torch.Tensor, a: int, network) -> torch.Tensor:
+        accumulator = Accumulator(
+            patch.get_patch_slices(a), [16, 10], combine, batch=False, placement="spread", mirrored=patch.mirrored(a)
+        )
+        for index in range(patch.get_size(a)):
+            accumulator.add_layer(index, network(patch.get_data(source, index, a, True)))
+        return accumulator.assemble()
+
+    assert [patch.mirrored(a) for a in range(4)] == [(), (0,), (1,), (0, 1)]
+    for a, dims in enumerate([[1], [2], [1, 2]], start=1):
+        copy = blended(volume.flip(dims), a, lambda window: window * ramp).flip(dims)
+        windows = blended(volume, 0, lambda window, dims=dims: (window.flip(dims) * ramp).flip(dims))
+        torch.testing.assert_close(copy, windows, rtol=0, atol=1e-2 if combine_cls is GaussianFloat16 else 1e-6)
 
 
 @pytest.mark.parametrize("placement", ["end", "spread"])

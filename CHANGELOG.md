@@ -17,6 +17,8 @@ Each version's section is the body of its GitHub Release. How a section is writt
 
 ### 🐛 Bug Fixes
 
+- Under `placement: spread`, a copy `Flip` mirrors is cut on the case's own windows, mirrored: the network reads each
+  window mirrored. Where the padding is odd, or a start rounds to one side, the copy's windows sat a pixel aside.
 - A preset may set a key the app names among its `parameters`.
 - `Normalize` and `Standardize` refuse a case that holds NaN: its statistics are NaN, and the map came out empty without a
   word.
