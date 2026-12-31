@@ -1287,7 +1287,8 @@ class ImpactRegKonfAIApp:
         # Beside `-o`, not `-o` itself: the bundle files it copies into its workspace (app.json, the
         # configs, a preset's own folders) stay out of the directory the output group is discovered in.
         command += ["--tmp-dir", str(out / "workspace")]
-        command += ["--tta", str(tta)]
+        if tta:
+            command += ["--tta", str(tta)]
         if uncertainty:  # its copies' stack beside the field: each TTA copy is a member of the ensemble
             command += ["-uncertainty"]
         # Preset-parameter tuning: this pass's share of --set (see _preset_overrides), for `konfai-apps infer`.

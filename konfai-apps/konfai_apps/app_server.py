@@ -630,7 +630,6 @@ def get_app_info(app_id: str):
         "checkpoints_name": app.get_checkpoints_name(),
         "checkpoints_name_available": app.get_checkpoints_name_available(),
         "maximum_tta": app.get_maximum_tta(),
-        "default_tta": app.get_default_tta(),
         "mc_dropout": app.get_mc_dropout(),
         "patch_size": app.get_patch_size(),
         "has_capabilities": app.has_capabilities(),
@@ -971,7 +970,7 @@ async def infer(
     inputs_groups: Annotated[str | None, Form()] = None,
     ensemble: Annotated[int, Form()] = 0,
     ensemble_models: Annotated[str, Form()] = "",  # CSV
-    tta: Annotated[int | None, Form()] = None,
+    tta: Annotated[int, Form()] = 0,
     mc: Annotated[int, Form()] = 0,
     uncertainty: Annotated[bool, Form()] = False,
     dense_transforms: Annotated[bool, Form()] = False,
@@ -986,13 +985,13 @@ async def infer(
         "konfai-apps",
         "infer",
         app_name,
+        "--tta",
+        str(tta),
         "--mc",
         str(mc),
         "--prediction-file",
         prediction_file,
     ]
-    if tta is not None:
-        cmd += ["--tta", str(tta)]
     if uncertainty:
         cmd += ["-uncertainty"]
     if dense_transforms:  # the client's caller averages or composes it (DENSE_TRANSFORMS_ENV)
@@ -1084,7 +1083,7 @@ async def pipeline(
     mask_groups: Annotated[str | None, Form()] = None,
     ensemble: Annotated[int, Form()] = 0,
     ensemble_models: Annotated[str, Form()] = "",
-    tta: Annotated[int | None, Form()] = None,
+    tta: Annotated[int, Form()] = 0,
     mc: Annotated[int, Form()] = 0,
     prediction_file: Annotated[str, Form()] = "Prediction.yml",
     mask: Annotated[list[UploadFile] | None, File(...)] = None,
@@ -1102,6 +1101,8 @@ async def pipeline(
         "konfai-apps",
         "pipeline",
         app_name,
+        "--tta",
+        str(tta),
         "--mc",
         str(mc),
         "--prediction-file",
@@ -1111,8 +1112,6 @@ async def pipeline(
         "--uncertainty-file",
         uncertainty_file,
     ]
-    if tta is not None:
-        cmd += ["--tta", str(tta)]
     if uncertainty:
         cmd += ["-uncertainty"]
     return cmd + _ensemble_options(ensemble, ensemble_models)

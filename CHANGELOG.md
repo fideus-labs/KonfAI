@@ -7,8 +7,6 @@ Each version's section is the body of its GitHub Release. How a section is writt
 
 ### ✨ Features
 
-- `app.json`'s `default_tta`: the test-time copies the authors run by default, which `konfai-apps infer` and a session
-  make when `--tta` is not given. `tta` stays the most an app allows, and `--tta 0` asks for none.
 - `Resample(grid: ceil_nifti)`: lab2im's `resample_volume` to the voxel on a tilted case too.
 - `Resample(grid: faces, case_axis_first: true)`: on the way back, the case's spacing decides which axis is resampled
   apart before the one asked for does.

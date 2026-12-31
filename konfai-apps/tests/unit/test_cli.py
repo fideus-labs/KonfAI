@@ -171,7 +171,7 @@ def test_an_app_run_in_a_project_refuses_to_delete_its_dataset(
     monkeypatch.setattr(
         app_module.KonfAIApp,
         "app_repository",
-        SimpleNamespace(get_inputs=dict, get_name=str, held=nullcontext, get_default_tta=int),
+        SimpleNamespace(get_inputs=dict, get_name=str, held=nullcontext),
         raising=False,
     )
     monkeypatch.setattr(sys, "argv", ["konfai-apps", *command, "--cpu", "1"])
@@ -471,13 +471,7 @@ def test_main_apps_dispatches_infer_session_with_the_options_of_infer(monkeypatc
     ((args, kwargs),) = served
     # A server's session runs the app as it is: an option it would not apply is refused, the defaults go through.
     # Each named as it was given (an explicit --batch-size 0 is); a flag no session applies is refused.
-    defaults = {
-        "output": "out",
-        "prediction_file": "Prediction.yml",
-        "tta": None,
-        "patch_size": None,
-        "batch_size": None,
-    }
+    defaults = {"output": "out", "prediction_file": "Prediction.yml", "tta": 0, "patch_size": None, "batch_size": None}
     defaults |= {"config_overrides": None, "seed": None, "output_format": None}
     for flag, value in (
         ("--patch-size", {"patch_size": [8]}),
@@ -493,7 +487,7 @@ def test_main_apps_dispatches_infer_session_with_the_options_of_infer(monkeypatc
     apps_cli_module._serve_session("demo/app", [], object(), defaults)
     assert "ensemble_models" not in served.pop()[1]  # a parser without it: the session's default
     assert args == ("demo/app", [0], None)
-    assert kwargs["config_overrides"] == ["a=b"] and kwargs["patch_size"] == [8, 8, 8] and kwargs["tta"] is None
+    assert kwargs["config_overrides"] == ["a=b"] and kwargs["patch_size"] == [8, 8, 8] and kwargs["tta"] == 0
 
     monkeypatch.setattr(sys, "argv", ["konfai-apps", "infer", "demo/a", "demo/b", "--session"])
     with pytest.raises(SystemExit):

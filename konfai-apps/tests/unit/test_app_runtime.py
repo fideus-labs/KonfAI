@@ -413,7 +413,7 @@ def _write_volume(path: Path, shape: tuple[int, int, int] = (4, 5, 6), value: in
 def _app_with_inputs(inputs: dict[str, DataEntry]) -> "app_module.KonfAIApp":
     app = app_module.KonfAIApp.__new__(app_module.KonfAIApp)
     app.app_repository = types.SimpleNamespace(  # type: ignore[attr-defined]
-        held=nullcontext, get_inputs=lambda: inputs, get_name=lambda: "demo", get_default_tta=lambda: 0
+        held=nullcontext, get_inputs=lambda: inputs, get_name=lambda: "demo"
     )
     return app
 
@@ -1218,26 +1218,6 @@ def test_a_run_whose_needed_apps_set_every_case_aside_predicts_nothing_and_is_re
         app.infer([[tmp_path / "a.mha"]], tmp_path / "Out", tmp_dir=tmp_path / "work", quiet=True)
 
     assert raised.value.cases == ("P000",)
-
-
-@pytest.mark.parametrize(("asked", "made"), [(None, 3), (0, 0), (2, 2)])
-def test_a_run_that_names_no_copies_makes_the_app_s_own(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, asked: int | None, made: int
-) -> None:
-    _write_volume(tmp_path / "a.mha")
-    app = _app_with_inputs({})
-    app.app_repository.get_default_tta = lambda: 3  # type: ignore[attr-defined]
-    monkeypatch.setattr(app, "_run_needs", lambda *_: None)
-    copies: list[int] = []
-
-    def install_inference(tta: int, *_, **__) -> list[Path]:
-        copies.append(tta)
-        raise RuntimeError("installed")
-
-    app.app_repository.install_inference = install_inference  # type: ignore[attr-defined]
-    with pytest.raises(RuntimeError, match="installed"):
-        app.infer([[tmp_path / "a.mha"]], tmp_path / "Out", tta=asked, tmp_dir=tmp_path / "work", quiet=True)
-    assert copies == [made]
 
 
 def test_a_refused_run_journals_the_records_it_wrote(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

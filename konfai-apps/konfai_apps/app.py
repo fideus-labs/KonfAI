@@ -626,7 +626,7 @@ class KonfAIAppClient:
         output: Path = Path("./Output/").resolve(),
         ensemble: int = 0,
         ensemble_models: list[str] = [],
-        tta: int | None = None,
+        tta: int = 0,
         mc: int = 0,
         patch_size: list[int] | None = None,
         max_voxels: int | None = None,
@@ -695,7 +695,7 @@ class KonfAIAppClient:
         output: Path = Path("./Output/"),
         ensemble: int = 0,
         ensemble_models: list[str] = [],
-        tta: int | None = None,
+        tta: int = 0,
         mc: int = 0,
         patch_size: list[int] | None = None,
         max_voxels: int | None = None,
@@ -1562,7 +1562,7 @@ class KonfAIApp:
         output: Path = Path("./Output/").resolve(),
         ensemble: int = 0,
         ensemble_models: list[str] = [],
-        tta: int | None = None,
+        tta: int = 0,
         mc: int = 0,
         patch_size: list[int] | None = None,
         max_voxels: int | None = None,
@@ -1578,7 +1578,6 @@ class KonfAIApp:
         """Predict ``inputs`` with the app in this process: the inputs staged as a dataset, the app's config and models
         installed, ``konfai.predictor.predict``, and the predictions collected into ``output``."""
         gpu = default_gpus() if gpu is None else gpu
-        tta = self.app_repository.get_default_tta() if tta is None else tta
         declared = {name: entry.required for name, entry in self.app_repository.get_inputs().items()}
         inputs_taken({self.app_repository.get_name(): declared}, len(inputs))
         units = self._write_inputs_to_dataset(inputs)  # as staged, for its journal
@@ -1647,7 +1646,7 @@ class KonfAIApp:
     @contextmanager
     def session(
         self,
-        tta: int | None = None,
+        tta: int = 0,
         ensemble: int = 0,
         ensemble_models: list[str] = [],
         config_overrides: list[str] | None = None,
@@ -1692,7 +1691,7 @@ class KonfAIApp:
                 try:
                     with MinimalLog():
                         models = self.app_repository.install_inference(
-                            self.app_repository.get_default_tta() if tta is None else tta,
+                            tta,
                             ensemble,
                             ensemble_models,
                             0,
@@ -1984,7 +1983,7 @@ class KonfAIApp:
         output: Path = Path("./Output/"),
         ensemble: int = 0,
         ensemble_models: list[str] = [],
-        tta: int | None = None,
+        tta: int = 0,
         mc: int = 0,
         patch_size: list[int] | None = None,
         max_voxels: int | None = None,

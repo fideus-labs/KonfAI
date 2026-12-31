@@ -26,8 +26,7 @@ Save this as `app.json`:
 
 `inputs` and `outputs` are what 3D Slicer and KonfAI Studio show. An output has the name of the `group` that
 `Prediction.yml` writes, here `PRED`. `terminology` names the labels of a segmentation, and `tta` is the number of test-time
-copies the app allows. `default_tta` (0 when it is left out) is how many a run makes when `--tta` is not given: write there
-the number the method's authors make by default.
+copies the app allows.
 
 ## 2. Adapt the configs
 

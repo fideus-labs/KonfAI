@@ -402,7 +402,6 @@ class AppService:
             "checkpoints": info.get_checkpoints_name(),
             "checkpoints_available": info.get_checkpoints_name_available(),
             "maximum_tta": info.get_maximum_tta(),
-            "default_tta": info.get_default_tta(),
             "mc_dropout": info.get_mc_dropout(),
             "finetunable": finetunable,
             "next_actions": next_actions,

@@ -92,7 +92,7 @@ that holds the case.
 ## Prove it
 
 ```bash
-konfai-apps infer apps/MyMethod -i case.nii.gz -o out          # the authors' settings, their copies included (default_tta)
+konfai-apps infer apps/MyMethod -i case.nii.gz -o out          # the authors' settings: --tta N when they mirror the case
 konfai-apps compare out/.../Output.mha authors/case.nii.gz     # the same result: OK, or how far
 konfai-apps infer apps/MyMethod -i case.nii.gz -o out2 --set threshold=0.3   # then each setting moved, on both sides
 #   --as labels for a label map stored as floats; --again authors/case_run2.nii.gz when their two runs differ

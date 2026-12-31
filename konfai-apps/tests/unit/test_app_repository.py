@@ -2796,21 +2796,6 @@ def test_the_copy_count_is_set_on_a_list_of_augmentation_groups(
     assert augmentations[0]["DataAugmentation_0"]["nb"] == 3
 
 
-@pytest.mark.parametrize("default", [-1, 5, "2", True, None])
-def test_an_app_s_own_copies_are_among_those_it_allows(tmp_path: Path, default: object) -> None:
-    manifest = {"display_name": "D", "description": "d", "short_description": "d", "tta": 4, "mc_dropout": 0}
-    (tmp_path / "demo").mkdir()
-
-    def info(**said: object) -> app_repository_module.LocalAppRepositoryFromDirectory:
-        (tmp_path / "demo" / "app.json").write_text(json.dumps({**manifest, **said}), encoding="utf-8")
-        return app_repository_module.LocalAppRepositoryFromDirectory(tmp_path, "demo")
-
-    assert info().get_default_tta() == 0
-    assert info(default_tta=4).get_default_tta() == 4
-    with pytest.raises(app_repository_module.AppMetadataError, match="from 0 to 'tta' \\(4\\)"):
-        info(default_tta=default)
-
-
 def test_a_config_that_states_no_augmentations_runs_as_published(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
