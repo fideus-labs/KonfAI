@@ -530,8 +530,7 @@ class Evaluator(DistributedObject):
         images are not of one size in millimeters, to a pixel of the coarser: the resampling would stretch one patient,
         or one crop, onto another. A case without a geometry, or read by patches, is not checked."""
         for output_group, targets in self.metrics.items():
-            for target_group, criterions in targets.items():
-                group = target_group.split(";")[0]
+            for group, criterions in [(group, each) for names, each in targets.items() for group in names.split(";")]:
                 if group not in tensors or not any(getattr(metric, "resamples_target", False) for metric in criterions):
                     continue
                 headers = [self._geometry(batch_sample, name) for name in (output_group, group)]

@@ -445,8 +445,10 @@ def test_a_resampled_reference_covers_the_output_s_place() -> None:
         )
         evaluator.update(batch, Statistics(None))
     batch = _headed(_batch("CASE_1", PRED=label, SEG=fine), PRED=_header(), SEG=_header())
-    with pytest.raises(EvaluatorError, match=r"'CASE_1'.*'PRED' covers .*'SEG'.* not two images of one place"):
-        evaluator.update(batch, Statistics(None))
+    for target in ("SEG", "None;SEG"):  # a part the case does not have leaves the next one to be scored
+        evaluator = _stored_as(_evaluator({"PRED": {target: {Dice(labels=[1]): None}}}))
+        with pytest.raises(EvaluatorError, match=r"'CASE_1'.*'PRED' covers .*'SEG'.* not two images of one place"):
+            evaluator.update(batch, Statistics(None))
 
 
 def test_two_rank_evaluation_refuses_a_single_file_map(tmp_path: Path) -> None:
