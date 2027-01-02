@@ -433,6 +433,27 @@ class TestGeometryMismatch:
         assert f"PRED:SEG:{metric.get_name()}" in result
 
 
+def test_a_resampled_reference_covers_the_output_s_place() -> None:
+    """Dice puts a reference on the output's grid: one twice as fine is scored, another patient's is refused."""
+    label = torch.zeros(1, 1, 4, 6, 6, dtype=torch.uint8)
+    label[..., 1:3, 2:4, 2:4] = 1
+    evaluator = _stored_as(_evaluator({"PRED": {"SEG": {Dice(labels=[1]): None}}}))
+    fine = label.repeat_interleave(2, 2).repeat_interleave(2, 3).repeat_interleave(2, 4)
+    for reference, spacing in ((fine, 0.5), (fine[..., :-1], 0.5), (label[..., :5], 1.0)):  # to a pixel of the coarser
+        batch = _headed(
+            _batch("CASE_1", PRED=label, SEG=reference), PRED=_header(), SEG=_header(spacing=(spacing,) * 3)
+        )
+        evaluator.update(batch, Statistics(None))
+    small = _header(spacing=(0.001,) * 3)
+    batch = _headed(_batch("CASE_1", PRED=label, SEG=fine), PRED=small, SEG=small)
+    for target in ("SEG", "None;SEG"):  # a part the case does not have leaves the next one to be scored
+        evaluator = _stored_as(_evaluator({"PRED": {target: {Dice(labels=[1]): None}}}))
+        with pytest.raises(
+            EvaluatorError, match=r"'CASE_1'.*covers \[0.006, .*'SEG' \[0.012, .* not two images of one"
+        ):
+            evaluator.update(batch, Statistics(None))
+
+
 def test_two_rank_evaluation_refuses_a_single_file_map(tmp_path: Path) -> None:
     """Every rank writes its cases' error maps: into one h5, a map can go missing with exit 0."""
     evaluator = _evaluator({"MOVED": {"FIXED": {MAESaveMap(dataset=f"{tmp_path / 'Maps'}:h5"): None}}})
