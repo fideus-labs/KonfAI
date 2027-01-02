@@ -444,10 +444,13 @@ def test_a_resampled_reference_covers_the_output_s_place() -> None:
             _batch("CASE_1", PRED=label, SEG=reference), PRED=_header(), SEG=_header(spacing=(spacing,) * 3)
         )
         evaluator.update(batch, Statistics(None))
-    batch = _headed(_batch("CASE_1", PRED=label, SEG=fine), PRED=_header(), SEG=_header())
+    small = _header(spacing=(0.001,) * 3)
+    batch = _headed(_batch("CASE_1", PRED=label, SEG=fine), PRED=small, SEG=small)
     for target in ("SEG", "None;SEG"):  # a part the case does not have leaves the next one to be scored
         evaluator = _stored_as(_evaluator({"PRED": {target: {Dice(labels=[1]): None}}}))
-        with pytest.raises(EvaluatorError, match=r"'CASE_1'.*'PRED' covers .*'SEG'.* not two images of one place"):
+        with pytest.raises(
+            EvaluatorError, match=r"'CASE_1'.*covers \[0.006, .*'SEG' \[0.012, .* not two images of one"
+        ):
             evaluator.update(batch, Statistics(None))
 
 

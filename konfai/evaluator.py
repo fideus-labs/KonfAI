@@ -541,9 +541,10 @@ class Evaluator(DistributedObject):
                 sizes = [np.multiply(shape, spacing) for shape, spacing in zip(shapes, spacings, strict=True)]
                 if np.all(np.abs(sizes[0] - sizes[1]) <= np.maximum(*spacings) * (1 + 1e-6)):
                     continue
+                covers = [[float(f"{length:.4g}") for length in size] for size in sizes]  # told apart in any unit
                 raise EvaluatorError(
                     f"Case '{batch_sample[output_group].name[0]}': output '{output_group}' covers"
-                    f" {np.round(sizes[0], 1).tolist()} and target '{group}' {np.round(sizes[1], 1).tolist()}"
+                    f" {covers[0]} and target '{group}' {covers[1]}"
                     " (x, y, z, in the unit of their spacing): they are not two images of one place.",
                     f"Give the reference of this case, or put it on the grid of '{output_group}' with a Resample.",
                 )
