@@ -360,7 +360,8 @@ def test_a_preset_sets_no_seed_data_or_output(tmp_path: Path, name: str) -> None
 
 
 def test_a_preset_sets_a_parameter_the_app_declares_in_its_data(tmp_path: Path) -> None:
-    """A stage's setting named in app.json's parameters is the method's: a preset sets it by its name or its path."""
+    """A stage's setting named in app.json's parameters is the method's: a preset sets it by its name,
+    whose value is checked. Its path, its neighbors and a seed the app names stay refused."""
     root = _app(tmp_path)
     (root / "Prediction.yml").write_text(
         "Predictor:\n  Model:\n    classpath: Model:RegistrationNet\n    RegistrationNet: {iterations: 1}\n"
@@ -369,12 +370,14 @@ def test_a_preset_sets_a_parameter_the_app_declares_in_its_data(tmp_path: Path) 
     )
     path = "Predictor.Dataset.Patch.overlap"
     manifest = json.loads((root / "app.json").read_text(encoding="utf-8"))
-    (root / "app.json").write_text(json.dumps({**manifest, "parameters": {"overlap": path}}), encoding="utf-8")
+    (root / "app.json").write_text(
+        json.dumps({**manifest, "parameters": {"overlap": path, "seed": "Predictor.manual_seed"}}), encoding="utf-8"
+    )
     info = app_repository_module.get_app_repository_info(str(root), False)
     assert info.save_preset("wide", "", ["overlap=12"]).is_file()
-    assert info.save_preset("wider", "", [f"{path}=14"]).is_file()
-    with pytest.raises(AppRepositoryError, match="the method's parameters"):
-        info.save_preset("bad", "", ["Predictor.Dataset.Patch.patch_size=[1]"])
+    for override in (f"{path}=14", "Predictor.Dataset.Patch.patch_size=[1]", "seed=42"):
+        with pytest.raises(AppRepositoryError, match="the method's parameters"):
+            info.save_preset("bad", "", [override])
 
 
 def test_a_preset_may_make_the_model_s_block_before_setting_one_of_its_parameters(tmp_path: Path) -> None:
